@@ -34,6 +34,26 @@ pub enum CliCommand {
 
     /// Display application version.
     Version,
+
+    /// Import explicitly mapped tables from WordPress.
+    WordpressImport {
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long, default_value_t = 3306)]
+        port: u16,
+        #[arg(long)]
+        database: String,
+        #[arg(long)]
+        user: String,
+        #[arg(long, default_value = "wp_")]
+        prefix: String,
+        #[arg(long = "map", value_name = "SOURCE:TYPE->TARGET")]
+        mappings: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        confirm: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

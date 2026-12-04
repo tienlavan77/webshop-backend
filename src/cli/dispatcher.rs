@@ -38,5 +38,24 @@ pub async fn dispatch(command: CliCommand) {
         CliCommand::Version => {
             crate::cli::commands::version::execute();
         }
+        CliCommand::WordpressImport {
+            host,
+            port,
+            database,
+            user,
+            prefix,
+            mappings,
+            dry_run,
+            confirm,
+        } => {
+            if let Err(error) = crate::cli::commands::wordpress_import::execute(
+                host, port, database, user, prefix, mappings, dry_run, confirm,
+            )
+            .await
+            {
+                eprintln!("WordPress import failed: {error}");
+                std::process::exit(1);
+            }
+        }
     }
 }
