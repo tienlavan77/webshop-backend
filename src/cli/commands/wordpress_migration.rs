@@ -19,8 +19,6 @@ pub async fn execute(
     database: String,
     user: String,
     prefix: String,
-    _source_system: String,
-    _batch_size: u32,
     module: String,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let password = env::var("WP_PASSWORD")

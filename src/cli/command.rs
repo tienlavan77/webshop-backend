@@ -35,11 +35,11 @@ pub enum CliCommand {
 
     /// Run the WordPress migration commands.
     /// Chạy các lệnh migration dữ liệu WordPress.
-    #[command(name = "wp", alias = "wordpress-import")]
+    #[command(name = "wp")]
     Wp {
         /// Run a migration preflight for one module.
         #[arg(long)]
-        module: Option<String>,
+        module: String,
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
         #[arg(long, default_value_t = 3306)]
@@ -50,24 +50,6 @@ pub enum CliCommand {
         user: String,
         #[arg(long, default_value = "wp_")]
         prefix: String,
-        /// Stable source identifier stored in legacy mappings.
-        #[arg(long, default_value = "wordpress_main")]
-        source_system: String,
-        /// Rows read per page; the entire import is committed atomically.
-        #[arg(long, default_value_t = 500)]
-        batch_size: u32,
-        /// Explicit role mapping, e.g. administrator=admin or subscriber=user; '-' grants nothing.
-        #[arg(long = "role-map")]
-        role_maps: Vec<String>,
-        /// Source users table used only for ID mapping in a metadata-only import.
-        #[arg(long)]
-        source_users_table: Option<String>,
-        #[arg(long = "map", value_name = "SOURCE:TYPE->TARGET")]
-        mappings: Vec<String>,
-        #[arg(long)]
-        dry_run: bool,
-        #[arg(long)]
-        confirm: bool,
     },
 }
 
@@ -119,19 +101,11 @@ mod tests {
     /// Kiểm tra cú pháp lệnh migration WordPress rút gọn.
     #[test]
     fn parse_wp_command() {
-        let cli =
-            Cli::try_parse_from(["webshop", "wp", "--database", "wp_db", "--user", "wp_user"])
-                .unwrap();
-        assert!(matches!(cli.command, Some(CliCommand::Wp { .. })));
-    }
-
-    /// Preserve the previous long command as a compatibility alias.
-    /// Giữ lệnh dài cũ làm alias tương thích.
-    #[test]
-    fn parse_wordpress_import_alias() {
         let cli = Cli::try_parse_from([
             "webshop",
-            "wordpress-import",
+            "wp",
+            "--module",
+            "users",
             "--database",
             "wp_db",
             "--user",
@@ -139,5 +113,40 @@ mod tests {
         ])
         .unwrap();
         assert!(matches!(cli.command, Some(CliCommand::Wp { .. })));
+    }
+    /// Reject removed legacy commands and options before connecting to a database.
+    /// Từ chối lệnh và tùy chọn legacy trước khi kết nối database.
+    #[test]
+    fn reject_legacy_wordpress_commands() {
+        assert!(Cli::try_parse_from(["webshop", "wordpress-import"]).is_err());
+        for flag in [
+            "--map",
+            "--role-map",
+            "--source-users-table",
+            "--confirm",
+            "--dry-run",
+            "--batch-size",
+            "--source-system",
+        ] {
+            assert!(
+                Cli::try_parse_from([
+                    "webshop",
+                    "wp",
+                    "--module",
+                    "users",
+                    "--database",
+                    "wp_db",
+                    "--user",
+                    "wp_user",
+                    flag
+                ])
+                .is_err(),
+                "legacy flag accepted: {flag}"
+            );
+        }
+        assert!(
+            Cli::try_parse_from(["webshop", "wp", "--database", "wp_db", "--user", "wp_user"])
+                .is_err()
+        );
     }
 }

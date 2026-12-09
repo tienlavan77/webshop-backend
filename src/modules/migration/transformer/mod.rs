@@ -1,6 +1,8 @@
 //! Pure transformation contracts shared by migration extractors and importers.
 //! Hợp đồng transform thuần dùng chung cho extractor và importer.
 
+pub mod php_serialized;
+
 use serde::{Deserialize, Serialize};
 
 /// Normalized content status used by the target CMS.
