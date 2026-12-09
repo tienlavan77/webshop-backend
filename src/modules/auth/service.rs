@@ -105,8 +105,8 @@ impl AuthService {
         // Tạo JWT access token.
         // Generate a JWT access token.
         let access_token = generate_access_token(user.id, &self.settings).map_err(|error| {
-            tracing::error!("Access token generation failed: {}", error);
-            AppError::InternalServerError("Could not generate access token".to_string())
+            tracing::error!(error = ?error, "Access token generation failed");
+            error
         })?;
 
         // Phát hành refresh token và lưu hash vào database.
@@ -153,8 +153,8 @@ impl AuthService {
         // Generate a new access token for the same user.
         // Tạo access token mới cho cùng người dùng.
         let access_token = generate_access_token(user_id, &self.settings).map_err(|error| {
-            tracing::error!("Access token generation failed: {}", error);
-            AppError::InternalServerError("Could not generate access token".to_string())
+            tracing::error!(error = ?error, "Access token generation failed");
+            error
         })?;
 
         // Return the newly issued tokens.

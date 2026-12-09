@@ -4,6 +4,7 @@ use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, deco
 use serde::{Deserialize, Serialize};
 
 use crate::config::AuthSettings;
+use crate::shared::error::AppError;
 
 /// JWT claims chứa thông tin xác thực người dùng.
 /// JWT claims containing user authentication information.
@@ -45,19 +46,24 @@ pub struct AccessToken {
 
 /// Tạo JWT Access Token bằng thuật toán HS256.
 /// Generate a JWT Access Token using the HS256 algorithm.
-pub fn generate_access_token(user_id: u64, settings: &AuthSettings) -> Result<AccessToken, String> {
+pub fn generate_access_token(
+    user_id: u64,
+    settings: &AuthSettings,
+) -> Result<AccessToken, AppError> {
     // Lấy thời gian hiện tại theo Unix timestamp.
     // Get the current Unix timestamp.
     let issued_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|_| "System clock is before Unix epoch".to_string())?
+        .map_err(|_| AppError::InternalServerError("System clock is before Unix epoch".into()))?
         .as_secs();
 
     // Tính thời điểm token hết hạn.
     // Calculate the token expiration timestamp.
     let expires_at = issued_at
         .checked_add(settings.access_token_ttl_secs)
-        .ok_or_else(|| "Access token expiration timestamp overflow".to_string())?;
+        .ok_or_else(|| {
+            AppError::InternalServerError("Access token expiration timestamp overflow".into())
+        })?;
 
     // Tạo JWT claims.
     // Build JWT claims.
@@ -77,7 +83,7 @@ pub fn generate_access_token(user_id: u64, settings: &AuthSettings) -> Result<Ac
     let encoding_key = EncodingKey::from_secret(settings.jwt_secret.as_bytes());
 
     let token = encode(&header, &claims, &encoding_key)
-        .map_err(|_| "Failed to generate access token".to_string())?;
+        .map_err(|_| AppError::InternalServerError("Failed to generate access token".into()))?;
 
     // Trả về token cùng loại và thời hạn sử dụng.
     // Return the token with its type and lifetime.
@@ -92,9 +98,9 @@ pub fn generate_access_token(user_id: u64, settings: &AuthSettings) -> Result<Ac
 pub fn verify_access_token(
     token: &str,
     settings: &AuthSettings,
-) -> Result<AccessTokenClaims, String> {
+) -> Result<AccessTokenClaims, AppError> {
     if token.trim().is_empty() {
-        return Err("Access token cannot be empty".to_string());
+        return Err(AppError::Unauthorized);
     }
 
     let decoding_key = DecodingKey::from_secret(settings.jwt_secret.as_bytes());
@@ -115,7 +121,7 @@ pub fn verify_access_token(
     validation.leeway = 0;
 
     let token_data = decode::<AccessTokenClaims>(token, &decoding_key, &validation)
-        .map_err(|_| "Invalid or expired access token".to_string())?;
+        .map_err(|_| AppError::Unauthorized)?;
 
     let claims = token_data.claims;
 
@@ -124,32 +130,31 @@ pub fn verify_access_token(
     let user_id = claims
         .sub
         .parse::<u64>()
-        .map_err(|_| "Invalid access token subject".to_string())?;
+        .map_err(|_| AppError::Unauthorized)?;
 
     if user_id == 0 {
-        return Err("Invalid access token subject".to_string());
+        return Err(AppError::Unauthorized);
     }
 
     // JTI phải có định dạng UUID hợp lệ.
     // Require JTI to contain a valid UUID.
-    uuid::Uuid::parse_str(&claims.jti)
-        .map_err(|_| "Invalid access token identifier".to_string())?;
+    uuid::Uuid::parse_str(&claims.jti).map_err(|_| AppError::Unauthorized)?;
 
     // Thời điểm phát hành không được nằm trong tương lai.
     // The issued-at timestamp must not be in the future.
     let current_time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|_| "System clock is before Unix epoch".to_string())?
+        .map_err(|_| AppError::InternalServerError("System clock is before Unix epoch".into()))?
         .as_secs();
 
     if claims.iat > current_time {
-        return Err("Invalid access token issued-at time".to_string());
+        return Err(AppError::Unauthorized);
     }
 
     // Thời điểm hết hạn phải sau thời điểm phát hành.
     // The expiration timestamp must be later than the issued-at timestamp.
     if claims.exp <= claims.iat {
-        return Err("Invalid access token expiration time".to_string());
+        return Err(AppError::Unauthorized);
     }
 
     Ok(claims)

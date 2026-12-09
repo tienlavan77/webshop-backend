@@ -154,7 +154,7 @@ fn selection(
             ("users", "users") => &mut plan.users,
             ("usermeta", "user_metadata") => &mut plan.usermeta,
             ("roles", "roles") => &mut plan.roles,
-            _ => return Err("supported mappings: users->users, usermeta->user_metadata, roles->roles (options registry only)".into()),
+            _ => return Err("supported mappings: users->users, usermeta->user_metadata, roles->roles, posts->content_items, postmeta->content_metadata".into()),
         };
         if slot.replace(source.to_owned()).is_some() {
             return Err("duplicate transformation type".into());
@@ -669,9 +669,12 @@ async fn import_meta(
                             return Err("capability key exceeds target length".into());
                         }
                         if registry.contains_key(&cap) {
-                            let mapped = plan.role_maps.get(&cap).ok_or("every assigned WordPress role needs --role-map ROLE=TARGET or ROLE=- to preserve without granting")?;
-                            if enabled && mapped != "-" && !already_exists {
-                                assign_role(dst, user_id, mapped).await?;
+                            // Only explicitly mapped WordPress roles are promoted;
+                            // unmapped roles remain preserved in raw metadata without Webshop access.
+                            if let Some(mapped) = plan.role_maps.get(&cap) {
+                                if enabled && mapped != "-" && !already_exists {
+                                    assign_role(dst, user_id, mapped).await?;
+                                }
                             }
                         } else if !already_exists {
                             sqlx::query("INSERT INTO user_capabilities (user_id,capability_key,capability_value,source) VALUES (?,?,?,'wordpress')")

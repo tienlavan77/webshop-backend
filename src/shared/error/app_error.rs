@@ -96,6 +96,23 @@ impl From<std::io::Error> for AppError {
     }
 }
 
+/// Convert database failures into the single application error contract.
+/// Chuyển mọi lỗi database về hợp đồng lỗi ứng dụng thống nhất.
+impl From<sqlx::Error> for AppError {
+    fn from(error: sqlx::Error) -> Self {
+        match error {
+            sqlx::Error::Database(database) if database.is_unique_violation() => {
+                Self::Conflict("A record with the same unique value already exists".into())
+            }
+            sqlx::Error::RowNotFound => Self::NotFound,
+            other => {
+                tracing::error!(error = %other, "Database operation failed");
+                Self::InternalServerError("Database operation failed".into())
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

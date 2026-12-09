@@ -21,6 +21,11 @@ Sáu migration mới, mỗi file một DDL để giảm phạm vi lỗi DDL Mari
 5. `user_capabilities`: quyền boolean trực tiếp (bao gồm false).
 6. `legacy_id_mappings`: ID nguồn -> ID đích, fingerprint, receipt.
 
+WP-006 thêm migration `content_items` và `content_metadata`, cùng CLI
+`webshop wordpress-articles` để nhập riêng WordPress posts/pages. CLI chỉ nhận
+`post_type IN ('post','page')`, resolve author qua `legacy_id_mappings` của WP-005,
+resolve parent sau khi tạo toàn bộ mapping, và giữ raw `postmeta` theo `meta_id`.
+
 Không có down migration phá hủy dữ liệu cho sáu bước mới. DDL MariaDB không phải
 một transaction hoàn chỉnh: nếu migration lỗi, dừng, backup và kiểm tra schema/dirty
 version trước khi phục hồi. Không xóa `_sqlx_migrations` hay đổi checksum. Từ thư mục
@@ -44,13 +49,13 @@ cargo run --bin webshop -- wordpress-import \
   --map 'shop_usermeta:usermeta->user_metadata' \
   --map 'shop_options:roles->roles' \
   --role-map 'administrator=admin' \
-  --role-map 'subscriber=user' \
   --batch-size 500 --dry-run
 ```
 
 Ví dụ role-map phải khớp registry/source thật, không phải seed role mặc định.
-Mỗi role được gán trong WordPress cần mapping tường minh tới role Webshop có sẵn.
-Dùng `ROLE=-` để giữ role gốc ở raw metadata/registry mà không cấp quyền target.
+Chỉ role được khai báo bằng `--role-map` mới được chuyển sang role Webshop.
+Role WordPress khác vẫn được giữ trong raw metadata/registry nhưng không được cấp
+quyền Webshop. Dùng `ROLE=-` để ghi rõ một role không được cấp quyền.
 Không tự nâng `administrator`, custom role hoặc capability thành admin. Ánh xạ
 `roles` đọc **duy nhất** option `<prefix>user_roles`, không import toàn bộ options.
 Capability kế thừa từ role WP không tự biến thành quyền Webshop. Middleware hiện
@@ -78,6 +83,26 @@ cargo run --bin webshop -- wordpress-import \
   --map 'shop_users:users->users' --dry-run
 ```
 
+## Import articles/pages (WP-006)
+
+Sau khi WP-005 đã commit và đã chạy `webshop migrate`, chạy rehearsal:
+
+```bash
+WP_PASSWORD='mat_khau_wp' webshop wordpress-articles \
+  --host 127.0.0.1 --port 3306 \
+  --database in_test --user tinsinhphucer --prefix shop_ \
+  --source-system wordpress_in_test \
+  --source-users shop_users \
+  --posts-table shop_posts \
+  --postmeta-table shop_postmeta \
+  --batch-size 500 --dry-run
+```
+
+`--source-users` phải đúng tên bảng đã dùng ở mapping WP-005; không dùng ID
+WordPress trực tiếp. Chỉ đổi `--dry-run` thành `--confirm` sau khi kiểm tra số
+post/page, author, parent và metadata trong report. Import tự loại custom post type,
+attachment và revision; không rewrite HTML, shortcode, GUID hoặc URL.
+
 Import metadata sau khi đã có user mappings:
 
 ```bash
@@ -86,7 +111,7 @@ cargo run --bin webshop -- wordpress-import \
   --source-system wordpress_in_test --source-users-table shop_users \
   --map 'shop_usermeta:usermeta->user_metadata' \
   --map 'shop_options:roles->roles' \
-  --role-map 'administrator=admin' --role-map 'subscriber=user' --dry-run
+  --role-map 'administrator=admin' --dry-run
 ```
 
 Bảng chưa chọn không được import. Target tên khác ngoài schema cho phép bị từ chối,

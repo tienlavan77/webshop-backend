@@ -33,8 +33,13 @@ pub enum CliCommand {
     /// Display application version.
     Version,
 
-    /// Import explicitly mapped tables from WordPress.
-    WordpressImport {
+    /// Run the WordPress migration commands.
+    /// Chạy các lệnh migration dữ liệu WordPress.
+    #[command(name = "wp", alias = "wordpress-import")]
+    Wp {
+        /// Run a migration preflight for one module.
+        #[arg(long)]
+        module: Option<String>,
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
         #[arg(long, default_value_t = 3306)]
@@ -108,5 +113,31 @@ mod tests {
         let cli = Cli::try_parse_from(["webshop", "version"]).unwrap();
 
         assert!(matches!(cli.command, Some(CliCommand::Version)));
+    }
+
+    /// Parse the short WordPress migration command.
+    /// Kiểm tra cú pháp lệnh migration WordPress rút gọn.
+    #[test]
+    fn parse_wp_command() {
+        let cli =
+            Cli::try_parse_from(["webshop", "wp", "--database", "wp_db", "--user", "wp_user"])
+                .unwrap();
+        assert!(matches!(cli.command, Some(CliCommand::Wp { .. })));
+    }
+
+    /// Preserve the previous long command as a compatibility alias.
+    /// Giữ lệnh dài cũ làm alias tương thích.
+    #[test]
+    fn parse_wordpress_import_alias() {
+        let cli = Cli::try_parse_from([
+            "webshop",
+            "wordpress-import",
+            "--database",
+            "wp_db",
+            "--user",
+            "wp_user",
+        ])
+        .unwrap();
+        assert!(matches!(cli.command, Some(CliCommand::Wp { .. })));
     }
 }
