@@ -1,3 +1,6 @@
+//! Authentication service coordinating password checks, tokens and legacy password upgrades.
+//! Service xác thực: kiểm tra mật khẩu, cấp token và nâng cấp hash WordPress an toàn.
+
 use sqlx::MySqlPool;
 
 use crate::{
@@ -83,6 +86,18 @@ impl AuthService {
         if !password_matches {
             tracing::warn!("Login rejected: password does not match");
             return Err(AppError::Unauthorized);
+        }
+
+        // Upgrade only after a successful legacy verification and never overwrite a concurrent password change.
+        // Chỉ nâng cấp khi xác minh thành công; không ghi đè thay đổi mật khẩu đồng thời.
+        if !user.password_hash.starts_with("$argon2id$") {
+            let upgraded = hash_password(&request.password)
+                .map_err(|_| AppError::InternalServerError("Password upgrade failed".into()))?;
+            let changed = sqlx::query("UPDATE users SET password_hash=? WHERE id=? AND BINARY password_hash=BINARY ? AND is_active=TRUE")
+                .bind(upgraded).bind(user.id).bind(&user.password_hash).execute(&self.pool).await.map_err(Self::map_database_error)?;
+            if changed.rows_affected() != 1 {
+                return Err(AppError::Unauthorized);
+            }
         }
 
         tracing::info!("Login credentials verified for user_id={}", user.id);

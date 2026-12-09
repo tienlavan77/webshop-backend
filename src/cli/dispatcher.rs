@@ -1,15 +1,12 @@
+//! Dispatch CLI commands to application services.
+//! Phân phối lệnh CLI đến service của ứng dụng.
+
 use crate::cli::command::CliCommand;
 
 /// Dispatch CLI commands to their handlers.
 /// Phân phối command CLI tới handler tương ứng.
 pub async fn dispatch(command: CliCommand) {
     match command {
-        CliCommand::Project { command } => {
-            if let Err(error) = crate::cli::commands::project::execute(command).await {
-                eprintln!("Project command failed: {error}");
-                std::process::exit(1);
-            }
-        }
         CliCommand::Server => {
             println!("Server command is not implemented yet.");
         }
@@ -44,12 +41,27 @@ pub async fn dispatch(command: CliCommand) {
             database,
             user,
             prefix,
+            source_system,
+            batch_size,
             mappings,
+            role_maps,
+            source_users_table,
             dry_run,
             confirm,
         } => {
             if let Err(error) = crate::cli::commands::wordpress_import::execute(
-                host, port, database, user, prefix, mappings, dry_run, confirm,
+                host,
+                port,
+                database,
+                user,
+                prefix,
+                source_system,
+                batch_size,
+                mappings,
+                role_maps,
+                source_users_table,
+                dry_run,
+                confirm,
             )
             .await
             {

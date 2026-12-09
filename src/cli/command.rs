@@ -1,3 +1,6 @@
+//! Webshop CLI arguments and explicit database import selections.
+//! Khai báo CLI Webshop và lựa chọn bảng nhập dữ liệu tường minh.
+
 use clap::{Parser, Subcommand};
 
 /// Webshop command-line interface.
@@ -11,11 +14,6 @@ pub struct Cli {
 /// Supported standalone CLI commands.
 #[derive(Debug, Subcommand)]
 pub enum CliCommand {
-    /// Manage projects.
-    Project {
-        #[command(subcommand)]
-        command: ProjectCommand,
-    },
     /// Start the HTTP server.
     Server,
 
@@ -47,31 +45,24 @@ pub enum CliCommand {
         user: String,
         #[arg(long, default_value = "wp_")]
         prefix: String,
+        /// Stable source identifier stored in legacy mappings.
+        #[arg(long, default_value = "wordpress_main")]
+        source_system: String,
+        /// Rows read per page; the entire import is committed atomically.
+        #[arg(long, default_value_t = 500)]
+        batch_size: u32,
+        /// Explicit role mapping, e.g. administrator=admin or subscriber=user; '-' grants nothing.
+        #[arg(long = "role-map")]
+        role_maps: Vec<String>,
+        /// Source users table used only for ID mapping in a metadata-only import.
+        #[arg(long)]
+        source_users_table: Option<String>,
         #[arg(long = "map", value_name = "SOURCE:TYPE->TARGET")]
         mappings: Vec<String>,
         #[arg(long)]
         dry_run: bool,
         #[arg(long)]
         confirm: bool,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum ProjectCommand {
-    /// Create a project and its local Webshop metadata file.
-    Create {
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long)]
-        slug: Option<String>,
-        #[arg(long = "root-path")]
-        root_path: Option<String>,
-        #[arg(long = "git-repository-url")]
-        git_repository_url: Option<String>,
-        #[arg(long)]
-        description: Option<String>,
-        #[arg(long)]
-        language: Option<String>,
     },
 }
 
@@ -117,21 +108,5 @@ mod tests {
         let cli = Cli::try_parse_from(["webshop", "version"]).unwrap();
 
         assert!(matches!(cli.command, Some(CliCommand::Version)));
-    }
-
-    #[test]
-    fn parse_project_create_command() {
-        let cli = Cli::try_parse_from([
-            "webshop",
-            "project",
-            "create",
-            "--name",
-            "Demo",
-            "--root-path",
-            "/tmp/demo",
-        ])
-        .unwrap();
-
-        assert!(matches!(cli.command, Some(CliCommand::Project { .. })));
     }
 }
