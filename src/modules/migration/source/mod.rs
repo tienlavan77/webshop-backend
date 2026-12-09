@@ -91,6 +91,8 @@ impl WordPressSource {
             "SELECT COUNT(*) AS count FROM `{}`",
             format!("{}{}", self.prefix, table)
         );
-        sqlx::query_scalar(&sql).fetch_one(&self.pool).await
+        let count: i64 = sqlx::query_scalar(&sql).fetch_one(&self.pool).await?;
+        u64::try_from(count)
+            .map_err(|_| sqlx::Error::Protocol("source row count is negative".into()))
     }
 }

@@ -14,8 +14,7 @@ pub async fn count_module_rows(source: &WordPressSource, module: &str) -> Result
         "seo" => "postmeta",
         other => return Err(format!("unsupported migration module: {other}")),
     };
-    source
-        .count_table(table)
-        .await
-        .map_err(|_| format!("failed to count source rows for module {module}"))
+    source.count_table(table).await.map_err(|error| {
+        format!("failed to count source table {table} for module {module}: {error}")
+    })
 }
