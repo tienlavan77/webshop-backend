@@ -1,6 +1,7 @@
 //! CLI adapters for application and operational commands.
 //! Adapter CLI cho lệnh ứng dụng và vận hành.
 
+pub mod bootstrap_install;
 pub mod deployment;
 pub mod install;
 pub mod install_bin;

@@ -360,3 +360,27 @@ mod tests {
         assert!(validate_root(Path::new("/home/data/../webshop")).is_err());
     }
 }
+
+/// Persist a non-secret installation checkpoint. / Lưu checkpoint cài đặt không bí mật.
+pub fn checkpoint(directory: &Path, site: &Site) -> Result<(), AppError> {
+    write(
+        &directory.join("site.toml"),
+        toml::to_string_pretty(site)
+            .map_err(|_| invalid("Cannot encode site record"))?
+            .as_bytes(),
+        0o600,
+    )
+}
+
+/// Build a systemd unit loading dotenv only inside Rust. / Tạo unit systemd chỉ đọc dotenv bên trong Rust.
+pub fn service_unit(root: &Path, site: &Site) -> Result<String, AppError> {
+    validate_root(root)?;
+    validate_identifier(&site.slug, 24, true)?;
+    let directory = root.join("sites").join(&site.slug);
+    Ok(format!(
+        "[Unit]\nDescription=Webshop site {slug}\nAfter=network-online.target mariadb.service\nWants=network-online.target\nRequiresMountsFor={root}\n\n[Service]\nType=simple\nUser=webshop-{slug}\nGroup=webshop-{slug}\nEnvironment=WEBSHOP_ENV_FILE={directory}/webshop.env\nExecStart={root}/current/bin/webshop-server\nWorkingDirectory={directory}\nRestart=on-failure\nRestartSec=5\nTimeoutStopSec=45\nNoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=strict\nReadWritePaths={directory}/uploads\nUMask=0027\n\n[Install]\nWantedBy=multi-user.target\n",
+        slug = site.slug,
+        root = root.display(),
+        directory = directory.display()
+    ))
+}

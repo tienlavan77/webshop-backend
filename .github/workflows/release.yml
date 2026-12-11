@@ -1,0 +1,60 @@
+# Build signed releases from immutable tags; signing secrets are provided by repository administrators.
+# Build release từ tag bất biến; quản trị repository cấp signing secrets.
+name: Signed release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing immutable release tag (vMAJOR.MINOR.PATCH)'
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.tag }}
+      - name: Install stable Rust
+        run: rustup update stable && rustup default stable
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Check tag and signing configuration
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          KEY: ${{ secrets.RELEASE_SIGNING_KEY_BASE64 }}
+          PUBLIC_KEY: ${{ vars.RELEASE_PUBLIC_KEY }}
+        run: |
+          test -n "$KEY" && test -n "$PUBLIC_KEY"
+          python3 - <<'PY'
+          import os,tomllib
+          version=tomllib.load(open('Cargo.toml','rb'))['package']['version']
+          assert os.environ['RELEASE_TAG']=='v'+version
+          PY
+          umask 077
+          printf '%s' "$KEY" | base64 --decode > "$RUNNER_TEMP/release.raw"
+          printf '%s' "$PUBLIC_KEY" > "$RUNNER_TEMP/release.pub"
+      - name: Validate
+        run: |
+          cargo fmt --check
+          cargo check --locked --all-targets
+          cargo test --locked --lib cli:: -- --test-threads=1
+          cargo test --locked --lib profile_checksums_are_immutable
+      - name: Build and package
+        run: |
+          cargo build --release --locked --bin webshop --bin webshop-server --bin webshop-bootstrap
+          cargo build --locked --example release_sign
+          python3 releases/package.py --key "$RUNNER_TEMP/release.raw" --public-key "$RUNNER_TEMP/release.pub"
+      - name: Upload release for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          gh release create "$RELEASE_TAG" releases/dist/"$RELEASE_TAG"/* --verify-tag --draft --title "Webshop $GITHUB_REF_NAME" --notes "Signed binary build. Review staging install and systemd acceptance before publication."

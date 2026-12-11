@@ -1,7 +1,4 @@
-# Trusted single-site update policy. Pin a public key through a trusted channel.
-# Chính sách cập nhật một site. Pin public key qua kênh tin cậy.
+# Fleet updater: checks every registered site before switching the shared release.
+# Updater chung: kiểm tra mọi site trước khi chuyển release dùng chung.
 install_root = "/home/data/webshop"
-env_file = "/home/data/webshop/shared/webshop.env"
-public_key = "RWT8VPEODZee1kFz78sCN5gVRB4cSrVNS73PN1WPEhZG3F8i1Mj51I73"
-services = ["webshop.service"]
-readiness_url = "http://127.0.0.1:3300/api/health/ready"
+public_key = "RWQRtuPH3/VAkkQkkHE5za/VIL7y1WW9uYW6KG+NSPncwYNrfnXU81sm"

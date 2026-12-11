@@ -55,3 +55,19 @@ kiểm thử. Lock/journal nằm tại install_root; installer tương lai dùng
 Chưa được xem là production release chỉ vì code compile hoặc unit test pass.
 Cần build target thật, ký/phát hành immutable, cài staging, chạy systemd upgrade,
 thử downtime/reboot/readiness fail và kiểm tra quyền trên SSD mount thực tế.
+
+## v1.1.1 tooling
+
+`releases/package.py` đóng gói đúng commit sạch và tạo manifest/hash, đo yêu cầu
+glibc thực tế từ binary. `examples/release_sign.rs` tạo key raw bên ngoài repo
+với quyền 0600, ký và xác minh lại mỗi chữ ký; key raw được dùng lại cho release
+sau, không sinh khóa mới mỗi lần ký. Không in hoặc commit key private.
+
+GitHub Actions `Signed release` chạy thủ công với tag bất biến. Cần environment
+`release`, secret `RELEASE_SIGNING_KEY_BASE64` (raw bytes base64) và variable
+`RELEASE_PUBLIC_KEY` trùng khóa pin trong bootstrap. Workflow tạo draft để review.
+Chưa cấu hình signing secrets trong GitHub bằng phiên làm việc này.
+
+Config updater v1.1.1 chỉ cần install_root/public_key; site registry do installer
+tạo. Legacy config một site còn được đọc để giữ tương thích. Hướng dẫn tải/cài
+ở [install.md](../install.md); xem giới hạn nghiệm thu systemd/root tại đó.

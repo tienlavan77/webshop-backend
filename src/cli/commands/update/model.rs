@@ -9,6 +9,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Pinned first-install release key. / Khóa release pin cho lần cài đầu.
+pub const RELEASE_PUBLIC_KEY: &str = "RWQRtuPH3/VAkkQkkHE5za/VIL7y1WW9uYW6KG+NSPncwYNrfnXU81sm";
 pub const REPOSITORY: &str = "tienlavan77/webshop-backend";
 pub const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
 pub const MAX_UNPACKED: u64 = 1536 * 1024 * 1024;

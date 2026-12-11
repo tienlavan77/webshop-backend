@@ -56,7 +56,7 @@ pub async fn installed_profile(pool: &MySqlPool) -> Result<SiteProfile, AppError
         return Ok(SiteProfile::Shop);
     }
     let value: Option<String> =
-        sqlx::query_scalar("SELECT JSON_UNQUOTE(data) FROM settings WHERE `key`='site.type'")
+        sqlx::query_scalar("SELECT CAST(JSON_UNQUOTE(data) AS CHAR CHARACTER SET utf8mb4) FROM settings WHERE `key`='site.type'")
             .fetch_optional(pool)
             .await?;
     match value.as_deref() {
@@ -100,7 +100,7 @@ mod tests {
             assert_eq!(
                 m.checksum,
                 shop.iter()
-                    .find(|s| s.version == m.version)
+                    .find(|s| s.version == m.version && s.migration_type == m.migration_type)
                     .unwrap()
                     .checksum
             );

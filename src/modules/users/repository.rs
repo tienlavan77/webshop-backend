@@ -34,9 +34,9 @@ impl UserRepository {
     pub async fn find_by_id(pool: &MySqlPool, id: u64) -> Result<Option<User>, sqlx::Error> {
         sqlx::query_as::<_, User>(
             r#"
-            SELECT id, username, email, password_hash, full_name, phone, customer_code, is_active, account_status
-            FROM users
-            WHERE id = ?
+            SELECT u.id, u.username, u.email, u.password_hash, p.full_name, p.phone, p.customer_code, u.is_active, u.account_status
+            FROM users u LEFT JOIN user_profiles p ON p.user_id=u.id
+            WHERE u.id = ?
             LIMIT 1
             "#,
         )
@@ -53,8 +53,8 @@ impl UserRepository {
     ) -> Result<Option<User>, sqlx::Error> {
         sqlx::query_as::<_, User>(
             r#"
-            SELECT id, username, email, password_hash, full_name, phone, customer_code, is_active, account_status
-            FROM users
+            SELECT u.id, u.username, u.email, u.password_hash, p.full_name, p.phone, p.customer_code, u.is_active, u.account_status
+            FROM users u LEFT JOIN user_profiles p ON p.user_id=u.id
             WHERE username = ?
             LIMIT 1
             "#,
@@ -69,8 +69,8 @@ impl UserRepository {
     pub async fn find_by_email(pool: &MySqlPool, email: &str) -> Result<Option<User>, sqlx::Error> {
         sqlx::query_as::<_, User>(
             r#"
-            SELECT id, username, email, password_hash, full_name, phone, customer_code, is_active, account_status
-            FROM users
+            SELECT u.id, u.username, u.email, u.password_hash, p.full_name, p.phone, p.customer_code, u.is_active, u.account_status
+            FROM users u LEFT JOIN user_profiles p ON p.user_id=u.id
             WHERE email = ?
             LIMIT 1
             "#,
@@ -85,9 +85,9 @@ impl UserRepository {
     pub async fn find_all(pool: &MySqlPool) -> Result<Vec<User>, sqlx::Error> {
         sqlx::query_as::<_, User>(
             r#"
-            SELECT id, username, email, password_hash, full_name, phone, customer_code, is_active, account_status
-            FROM users
-            ORDER BY id ASC
+            SELECT u.id, u.username, u.email, u.password_hash, p.full_name, p.phone, p.customer_code, u.is_active, u.account_status
+            FROM users u LEFT JOIN user_profiles p ON p.user_id=u.id
+            ORDER BY u.id ASC
             "#,
         )
         .fetch_all(pool)
@@ -144,7 +144,7 @@ impl UserRepository {
         id: u64,
         profile: &super::model::UserProfileFields,
     ) -> Result<(), sqlx::Error> {
-        sqlx::query("UPDATE users SET full_name=?,phone=?,customer_code=? WHERE id=?")
+        sqlx::query("UPDATE user_profiles SET full_name=?,phone=?,customer_code=? WHERE user_id=?")
             .bind(&profile.full_name)
             .bind(&profile.phone)
             .bind(&profile.customer_code)

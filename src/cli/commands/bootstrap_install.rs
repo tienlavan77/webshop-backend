@@ -1,0 +1,280 @@
+//! Signed first-release installer and non-mutating download verification.
+//! Bộ cài release đầu tiên đã ký và kiểm tra tải không thay đổi hệ thống.
+
+use super::{
+    deployment::{self, Deployment},
+    update::{
+        archive,
+        model::{self, Config, invalid},
+        runtime,
+    },
+};
+use crate::shared::error::AppError;
+use clap::Args;
+use serde::Deserialize;
+use std::{
+    fs::{self, File},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+/// Bootstrap options; public trust is pinned before downloading metadata.
+/// Tùy chọn bootstrap; khóa tin cậy được pin trước khi tải metadata.
+#[derive(Debug, Args)]
+pub struct BootstrapArgs {
+    #[arg(long, default_value = "/home/data/webshop")]
+    pub install_root: PathBuf,
+    #[arg(long)]
+    pub version: Option<semver::Version>,
+    /// Trusted Minisign key from release documentation. / Khóa tin cậy từ tài liệu release.
+    #[arg(long, default_value = model::RELEASE_PUBLIC_KEY)]
+    pub public_key: String,
+    /// Download/verify only; never modify installation paths. / Chỉ tải/xác minh.
+    #[arg(long)]
+    pub check: bool,
+    /// Reuse a verified release after an interrupted bootstrap. / Dùng lại release đã xác minh sau gián đoạn.
+    #[arg(long)]
+    pub resume: bool,
+}
+
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    draft: bool,
+    prerelease: bool,
+    assets: Vec<Asset>,
+}
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    url: String,
+}
+
+/// Select one unambiguous asset from the release. / Chọn một asset duy nhất.
+fn asset<'a>(release: &'a Release, name: &str) -> Result<&'a str, AppError> {
+    let found: Vec<_> = release
+        .assets
+        .iter()
+        .filter(|item| item.name == name)
+        .collect();
+    if found.len() != 1 {
+        return Err(invalid(format!("Release must contain exactly one {name}")));
+    }
+    Ok(&found[0].url)
+}
+
+/// Probe the signed CLI without configuration or database writes.
+/// Thử CLI đã ký, không cấu hình hoặc ghi database.
+async fn probe(path: &Path, version: &semver::Version) -> Result<(), AppError> {
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::process::Command::new(path.join("bin/webshop"))
+            .arg("--version")
+            .env_clear()
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .map_err(|_| invalid("CLI version probe timed out"))??;
+    if !result.status.success()
+        || String::from_utf8_lossy(&result.stdout).trim() != format!("webshop {version}")
+    {
+        return Err(invalid("Downloaded CLI version probe failed"));
+    }
+    Ok(())
+}
+
+/// Download, verify, then install; reject live installations and preserve shared data.
+/// Tải/xác minh rồi cài; chặn bản cài đang hoạt động và giữ dữ liệu shared.
+pub async fn execute(args: BootstrapArgs) -> Result<(), AppError> {
+    deployment::validate_root(&args.install_root)?;
+    minisign_verify::PublicKey::from_base64(&args.public_key)
+        .map_err(|_| invalid("Invalid trusted public key"))?;
+    if !args.check {
+        deployment::require_root()?;
+    }
+    if args
+        .version
+        .as_ref()
+        .is_some_and(|v| !v.pre.is_empty() || !v.build.is_empty())
+    {
+        return Err(invalid("Choose an exact stable version"));
+    }
+    let cli_link = PathBuf::from("/usr/local/bin/webshop");
+    if !args.check {
+        let parent = args
+            .install_root
+            .parent()
+            .ok_or_else(|| invalid("Missing installation parent"))?;
+        runtime::trusted_path(parent)?;
+        if args.install_root.exists() {
+            runtime::trusted_path(&args.install_root)?;
+            if args.install_root.join("current").exists() && !args.resume {
+                return Err(invalid(
+                    "Existing install: use webshop update; --resume only repairs bootstrap without sites",
+                ));
+            }
+            let sites = args.install_root.join("sites");
+            if sites.exists() && fs::read_dir(sites)?.next().is_some() {
+                return Err(invalid(
+                    "Bootstrap cannot replace an installation containing sites; use update",
+                ));
+            }
+        }
+        if fs::symlink_metadata(&cli_link).is_ok() {
+            let meta = fs::symlink_metadata(&cli_link)?;
+            if !meta.file_type().is_symlink()
+                || fs::read_link(&cli_link)? != args.install_root.join("current/bin/webshop")
+            {
+                return Err(invalid(
+                    "Existing /usr/local/bin/webshop belongs to another installation",
+                ));
+            }
+        }
+    }
+    let client = runtime::client()?;
+    let selector = args
+        .version
+        .as_ref()
+        .map(|v| format!("tags/v{v}"))
+        .unwrap_or_else(|| "latest".into());
+    let mut bytes = Vec::new();
+    runtime::download(
+        &client,
+        &format!(
+            "https://api.github.com/repos/{}/releases/{selector}",
+            model::REPOSITORY
+        ),
+        2 * 1024 * 1024,
+        &mut bytes,
+    )
+    .await?;
+    let release: Release =
+        serde_json::from_slice(&bytes).map_err(|_| invalid("Invalid GitHub release response"))?;
+    if release.draft || release.prerelease {
+        return Err(invalid("Draft or prerelease is not allowed"));
+    }
+    let name = format!("release-manifest-{}.json", model::target()?);
+    let mut metadata = Vec::new();
+    let mut signature = Vec::new();
+    runtime::download(&client, asset(&release, &name)?, 1024 * 1024, &mut metadata).await?;
+    runtime::download(
+        &client,
+        asset(&release, &format!("{name}.minisig"))?,
+        16384,
+        &mut signature,
+    )
+    .await?;
+    let config = Config {
+        install_root: args.install_root.clone(),
+        public_key: args.public_key.clone(),
+        env_file: PathBuf::new(),
+        services: vec![],
+        readiness_url: String::new(),
+    };
+    let manifest = runtime::verified_manifest(&config, &metadata, &signature)?;
+    if release.tag_name != format!("v{}", manifest.version)
+        || args
+            .version
+            .as_ref()
+            .is_some_and(|v| *v != manifest.version)
+    {
+        return Err(invalid("Signed version does not match selected tag"));
+    }
+    runtime::verify_glibc(&manifest).await?;
+    let _lock = if args.check {
+        None
+    } else {
+        deployment::directory(&args.install_root, 0o755)?;
+        Some(deployment::lock(&args.install_root)?)
+    };
+    let temp = if args.check {
+        tempfile::tempdir()?
+    } else {
+        tempfile::tempdir_in(&args.install_root)?
+    };
+    let archive_path = temp.path().join("release.tar.gz");
+    let mut file = File::create(&archive_path)?;
+    runtime::download(
+        &client,
+        asset(&release, &manifest.artifact.name)?,
+        manifest.artifact.size,
+        &mut file,
+    )
+    .await?;
+    file.sync_all()?;
+    let payload = temp.path().join("payload");
+    fs::create_dir(&payload)?;
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&payload, fs::Permissions::from_mode(0o755))?;
+    archive::extract(&archive_path, &payload, &manifest)?;
+    probe(&payload, &manifest.version).await?;
+    if args.check {
+        println!(
+            "Bootstrap check passed: signed manifest, archive, binaries, glibc and CLI version verified. No installation changed."
+        );
+        return Ok(());
+    }
+    for name in ["sites", "releases", "shared", "backups"] {
+        deployment::directory(
+            &args.install_root.join(name),
+            if name == "backups" { 0o700 } else { 0o755 },
+        )?;
+    }
+    let destination = args
+        .install_root
+        .join("releases")
+        .join(format!("v{}", manifest.version));
+    deployment::write(&payload.join("release-manifest.json"), &metadata, 0o644)?;
+    deployment::write(
+        &payload.join("release-manifest.json.minisig"),
+        &signature,
+        0o644,
+    )?;
+    if destination.exists() {
+        if !args.resume {
+            return Err(invalid(
+                "Release exists; use --resume after inspecting bootstrap state",
+            ));
+        }
+        let existing = runtime::installed(&config, &destination)?;
+        if serde_json::to_vec(&existing).ok() != serde_json::to_vec(&manifest).ok() {
+            return Err(invalid("Existing release differs from signed package"));
+        }
+    } else {
+        fs::rename(&payload, &destination)?;
+        File::open(args.install_root.join("releases"))?.sync_all()?;
+    }
+    let deploy = Deployment {
+        install_root: args.install_root.clone(),
+        public_key: args.public_key,
+    };
+    let encoded = toml::to_string_pretty(&deploy)
+        .map_err(|_| invalid("Cannot encode bootstrap configuration"))?;
+    let config_path = args.install_root.join("bootstrap.toml");
+    if config_path.exists() && fs::read_to_string(&config_path)? != encoded {
+        return Err(invalid(
+            "Existing bootstrap config differs; refusing trust/key replacement",
+        ));
+    }
+    deployment::write(&config_path, encoded.as_bytes(), 0o644)?;
+    deployment::directory(Path::new("/etc/webshop"), 0o755)?;
+    let update_path = Path::new("/etc/webshop/update.toml");
+    if update_path.exists() && fs::read_to_string(update_path)? != encoded {
+        return Err(invalid(
+            "Existing updater config belongs to another install",
+        ));
+    }
+    deployment::write(update_path, encoded.as_bytes(), 0o644)?;
+    runtime::switch(&config, "current", &destination)?;
+    if fs::symlink_metadata(&cli_link).is_err() {
+        std::os::unix::fs::symlink(args.install_root.join("current/bin/webshop"), &cli_link)?;
+        File::open("/usr/local/bin")?.sync_all()?;
+    }
+    println!(
+        "Installed Webshop {}. Next: sudo webshop install --site shop-a --install-root {}",
+        manifest.version,
+        args.install_root.display()
+    );
+    Ok(())
+}

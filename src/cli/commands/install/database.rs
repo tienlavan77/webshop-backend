@@ -90,7 +90,7 @@ pub async fn connect(url: &str) -> Result<MySqlPool, AppError> {
 /// Tạo schema mới; identifier đã được giới hạn trước nội suy.
 pub async fn create_database(root: &MySqlPool, site: &Site) -> Result<(), AppError> {
     validate_identifier(&site.database, 64, false)?;
-    sqlx::query(&format!(
+    sqlx::raw_sql(&format!(
         "CREATE DATABASE `{}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
         site.database
     ))
@@ -100,15 +100,19 @@ pub async fn create_database(root: &MySqlPool, site: &Site) -> Result<(), AppErr
     Ok(())
 }
 
-/// Create account using a bound password, not a quoted SQL literal.
-/// Tạo tài khoản bằng password bind, không chèn password vào SQL literal.
+/// Create an account using a locally derived native hash; plaintext never enters DDL.
+/// Tạo tài khoản bằng native hash tính local; không đưa password rõ vào DDL.
 pub async fn create_user(root: &MySqlPool, site: &Site, password: &str) -> Result<(), AppError> {
     validate_identifier(&site.db_user, 32, false)?;
-    sqlx::query(&format!(
-        "CREATE USER '{}'@'127.0.0.1' IDENTIFIED BY ?",
+    // MariaDB does not accept a password bind in CREATE USER. Derive its native
+    // password representation locally; only a fixed hexadecimal literal enters DDL.
+    // MariaDB không nhận password bind ở CREATE USER; chỉ đưa hash hex cố định vào DDL.
+    use sha1::{Digest, Sha1};
+    let hash = format!("*{:X}", Sha1::digest(Sha1::digest(password.as_bytes())));
+    sqlx::raw_sql(&format!(
+        "CREATE USER '{}'@'127.0.0.1' IDENTIFIED VIA mysql_native_password USING '{hash}'",
         site.db_user
     ))
-    .bind(password)
     .execute(root)
     .await
     .map_err(|_| invalid("CREATE USER failed; existing users are never overwritten"))?;
@@ -122,7 +126,7 @@ pub async fn grant(root: &MySqlPool, site: &Site) -> Result<(), AppError> {
     validate_identifier(&site.db_user, 32, false)?;
     // Escape SQL wildcard characters in schema-level grants.
     let pattern = site.database.replace('_', "\\_");
-    sqlx::query(&format!(
+    sqlx::raw_sql(&format!(
         "GRANT ALL PRIVILEGES ON `{pattern}`.* TO '{}'@'127.0.0.1'",
         site.db_user
     ))
@@ -145,7 +149,7 @@ pub async fn migrate(pool: &MySqlPool, profile: SiteProfile) -> Result<(), AppEr
 pub async fn create_admin(pool: &MySqlPool, site: &Site, password: &str) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
     let marker: Option<String> =
-        sqlx::query_scalar("SELECT JSON_UNQUOTE(data) FROM settings WHERE `key`='installation.id'")
+        sqlx::query_scalar("SELECT CAST(JSON_UNQUOTE(data) AS CHAR CHARACTER SET utf8mb4) FROM settings WHERE `key`='installation.id'")
             .fetch_optional(&mut *tx)
             .await?;
     if let Some(id) = marker {
@@ -213,4 +217,244 @@ pub async fn create_admin(pool: &MySqlPool, site: &Site, password: &str) -> Resu
     }
     tx.commit().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        cli::commands::{deployment::Site, install::environment},
+        modules::auth::{
+            dto::{LoginRequest, RegisterRequest},
+            service::AuthService,
+        },
+        shared::security::password::verify_password,
+    };
+
+    /// Exercise provisioning, both profiles, login, retries, isolation and failed admin transactions.
+    /// Kiểm thử tạo DB/user, hai profile, login, retry, cô lập và rollback admin.
+    #[tokio::test]
+    #[ignore = "Requires an explicitly configured disposable MariaDB socket"]
+    async fn disposable_install_blog_shop() {
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::ERROR)
+            .try_init();
+        let socket = std::env::var("WEBSHOP_INSTALL_TEST_SOCKET").expect("disposable socket only");
+        assert!(
+            socket.starts_with("/tmp/webshop-install-db-"),
+            "Refuse non-disposable socket"
+        );
+        let root = root(Path::new(&socket)).await.unwrap();
+        let port: u16 = sqlx::query_scalar("SELECT @@port")
+            .fetch_one(&root)
+            .await
+            .unwrap();
+        for profile in [SiteProfile::Blog, SiteProfile::Shop] {
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            let name = format!("wt_{}", &id[..16]);
+            let site = Site {
+                slug: format!("test-{}", &id[..8]),
+                profile,
+                port: 3301,
+                database: name.clone(),
+                db_user: name.clone(),
+                name: "Test site".into(),
+                url: "https://example.test".into(),
+                first_name: "First".into(),
+                last_name: "Last".into(),
+                admin_username: "admin".into(),
+                admin_email: "admin@example.test".into(),
+                phase: "prepared".into(),
+                install_id: id.clone(),
+            };
+            let password = "Test$@:#%\\'\"`!2026";
+            check_available(&root, &name, &name).await.unwrap();
+            create_database(&root, &site).await.unwrap();
+            create_user(&root, &site, password).await.unwrap();
+            grant(&root, &site).await.unwrap();
+            assert!(check_available(&root, &name, &name).await.is_err());
+            let values =
+                environment(Path::new("/home/data/webshop"), &site, password, port).unwrap();
+            let pool = connect(&values["DATABASE_URL"]).await.unwrap();
+            assert!(
+                sqlx::query("SELECT * FROM mysql.user")
+                    .fetch_all(&pool)
+                    .await
+                    .is_err()
+            );
+            migrate(&pool, profile).await.unwrap();
+            migrate(&pool, profile).await.unwrap();
+            let products:i64=sqlx::query_scalar("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='products'").fetch_one(&pool).await.unwrap();
+            assert_eq!(products, if profile == SiteProfile::Shop { 1 } else { 0 });
+            sqlx::raw_sql("RENAME TABLE user_profiles TO hidden_profiles")
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert!(
+                create_admin(&pool, &site, "Admin$Special2026")
+                    .await
+                    .is_err()
+            );
+            let empty: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(
+                empty, 0,
+                "failed profile insert must rollback user creation"
+            );
+            sqlx::raw_sql("RENAME TABLE hidden_profiles TO user_profiles")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let admin_password = "Admin$Special2026";
+            create_admin(&pool, &site, admin_password).await.unwrap();
+            create_admin(&pool, &site, "").await.unwrap();
+            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(count, 1);
+            let hash: String = sqlx::query_scalar("SELECT password_hash FROM users")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert!(hash.starts_with("$argon2id$"));
+            assert!(verify_password(admin_password, &hash).unwrap());
+            let settings = crate::config::Settings::from_values(&values).unwrap();
+            let auth = AuthService::new(pool.clone(), settings.auth.clone());
+            let login = auth
+                .login(&LoginRequest {
+                    username: "admin".into(),
+                    password: admin_password.into(),
+                })
+                .await
+                .expect("fresh-schema admin login");
+            assert!(!login.access_token.is_empty());
+            assert_eq!(profile::installed_profile(&pool).await.unwrap(), profile);
+            // Launch the actual server binary with only the explicit file selector.
+            // Chạy server binary thật, chỉ truyền đường dẫn cấu hình tường minh.
+            let binary =
+                std::env::var("WEBSHOP_INSTALL_TEST_SERVER").expect("server binary built first");
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let http_port = listener.local_addr().unwrap().port();
+            drop(listener);
+            let temporary = tempfile::tempdir().unwrap();
+            let config_path = temporary.path().join("webshop.env");
+            let mut runtime_values = values.clone();
+            runtime_values.insert("APP_PORT".into(), http_port.to_string());
+            std::fs::write(
+                &config_path,
+                crate::cli::commands::deployment::encode_env(&runtime_values).unwrap(),
+            )
+            .unwrap();
+            let mut server = tokio::process::Command::new(binary)
+                .env_clear()
+                .env("WEBSHOP_ENV_FILE", &config_path)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let config = crate::cli::commands::update::model::Config {
+                install_root: temporary.path().into(),
+                env_file: config_path,
+                public_key: String::new(),
+                services: vec!["webshop.service".into()],
+                readiness_url: format!("http://127.0.0.1:{http_port}/api/health/ready"),
+            };
+            crate::cli::commands::update::runtime::readiness(
+                &config,
+                &semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap(),
+            )
+            .await
+            .unwrap();
+            let client = reqwest::Client::new();
+            let response = client
+                .post(format!("http://127.0.0.1:{http_port}/api/auth/login"))
+                .json(&serde_json::json!({"username":"admin","password":admin_password}))
+                .send()
+                .await
+                .unwrap();
+            assert!(
+                response.status().is_success(),
+                "actual admin login: {}",
+                response.status()
+            );
+            let result: serde_json::Value = response.json().await.unwrap();
+            let token = result["access_token"].as_str().expect("JWT response");
+            let response = client
+                .get(format!("http://127.0.0.1:{http_port}/api/admin/example"))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap();
+            assert!(
+                response.status().is_success(),
+                "admin RBAC: {}",
+                response.status()
+            );
+            if profile == SiteProfile::Blog {
+                assert_eq!(
+                    client
+                        .get(format!("http://127.0.0.1:{http_port}/api/products"))
+                        .send()
+                        .await
+                        .unwrap()
+                        .status(),
+                    reqwest::StatusCode::NOT_FOUND
+                );
+            }
+            server.kill().await.unwrap();
+            server.wait().await.unwrap();
+
+            let registered = auth
+                .register(&RegisterRequest {
+                    username: "buyer".into(),
+                    email: "buyer@example.test".into(),
+                    password: admin_password.into(),
+                    full_name: Some("Buyer Name".into()),
+                    phone: Some("12345678".into()),
+                })
+                .await
+                .unwrap();
+            assert!(registered.id > 1);
+            let full: String =
+                sqlx::query_scalar("SELECT full_name FROM user_profiles WHERE user_id=?")
+                    .bind(registered.id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(full, "Buyer Name");
+            let mut wrong = site.clone();
+            wrong.install_id = "different".into();
+            assert!(create_admin(&pool, &wrong, admin_password).await.is_err());
+            // A second schema matching an underscore wildcard must remain inaccessible.
+            let neighbor = name.replace('_', "x");
+            sqlx::query(&format!("CREATE DATABASE `{neighbor}`"))
+                .execute(&root)
+                .await
+                .unwrap();
+            assert!(
+                sqlx::query(&format!("CREATE TABLE `{neighbor}`.unauthorized(id INT)"))
+                    .execute(&pool)
+                    .await
+                    .is_err()
+            );
+            pool.close().await;
+            sqlx::query(&format!("DROP DATABASE `{name}`"))
+                .execute(&root)
+                .await
+                .unwrap();
+            sqlx::query(&format!("DROP DATABASE `{neighbor}`"))
+                .execute(&root)
+                .await
+                .unwrap();
+            sqlx::query(&format!("DROP USER '{name}'@'127.0.0.1'"))
+                .execute(&root)
+                .await
+                .unwrap();
+        }
+        root.close().await;
+    }
 }

@@ -1,206 +1,497 @@
-//! Interactive first-site installation: MariaDB provisioning, migrations and admin setup.
-//! Cài website đầu tiên: tạo MariaDB, migration và quản trị viên.
+//! Recoverable site setup with private credentials and readiness-gated completion.
+//! Cài site có checkpoint, credentials riêng và chỉ hoàn tất sau readiness.
 
-mod database;
-
-use crate::{
-    cli::commands::{
-        deployment::{self, Site},
-        update::model::invalid,
+pub(crate) mod database;
+use super::{
+    deployment::{self, Deployment, Site},
+    update::{
+        model::{Config, invalid},
+        runtime,
     },
-    infrastructure::database::profile::SiteProfile,
 };
+use crate::{infrastructure::database::profile::SiteProfile, shared::error::AppError};
 use clap::Args;
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
-/// Site installation options. / Tùy chọn cài một website.
+/// Interactive install options. / Tùy chọn install tương tác.
 #[derive(Debug, Args)]
 pub struct InstallArgs {
-    /// Site slug used for paths and the systemd unit. / Slug site dùng cho đường dẫn và service.
     #[arg(long)]
     pub site: String,
-    /// MariaDB Unix socket. / Unix socket MariaDB.
     #[arg(long, default_value = "/run/mysqld/mysqld.sock")]
     pub socket: PathBuf,
-    /// Installation root. / Root cài đặt.
     #[arg(long, default_value = "/home/data/webshop")]
     pub install_root: PathBuf,
-    /// Validate only; do not create database, files or service. / Chỉ kiểm tra.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "resume")]
     pub check: bool,
+    /// Continue a saved installation. / Tiếp tục lần cài đã lưu.
+    #[arg(long)]
+    pub resume: bool,
 }
 
-/// Execute a first-site install with root-only provisioning and an explicit confirmation.
-/// Thực hiện cài site với quyền root, tạo tài nguyên và xác nhận rõ ràng.
-pub async fn execute(args: InstallArgs) -> Result<(), crate::shared::error::AppError> {
+/// Validate every field used by SQL, service units and profile rows.
+/// Kiểm tra dữ liệu dùng cho SQL, service và profile.
+pub fn validate(site: &Site) -> Result<(), AppError> {
+    deployment::validate_identifier(&site.slug, 24, true)?;
+    deployment::validate_identifier(&site.database, 64, false)?;
+    deployment::validate_identifier(&site.db_user, 32, false)?;
+    if site.port == 0
+        || site.name.trim().is_empty()
+        || site.name.len() > 255
+        || site.admin_username.trim().is_empty()
+        || site.admin_username.len() > 100
+        || site.admin_username.chars().any(char::is_control)
+        || !site.admin_email.contains('@')
+        || site.admin_email.len() > 191
+        || site.first_name.chars().count() > 100
+        || site.last_name.chars().count() > 100
+    {
+        return Err(invalid("Invalid port, site name or administrator details"));
+    }
+    let url = url::Url::parse(&site.url).map_err(|_| invalid("Invalid website URL"))?;
+    if !matches!(url.scheme(), "https" | "http")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(invalid("Website URL must be HTTP(S) without credentials"));
+    }
+    Ok(())
+}
+
+/// Collect non-secret input before provisioning. / Hỏi thông tin không bí mật trước provisioning.
+fn collect(slug: &str) -> Result<Site, AppError> {
+    let default = format!("webshop_{}", slug.replace('-', "_"));
+    let database = deployment::prompt("Database name", &default)?;
+    let db_user = deployment::prompt("Database user", &default)?;
+    let profile = match deployment::prompt("Website type (blog/shop)", "shop")?.as_str() {
+        "blog" => SiteProfile::Blog,
+        "shop" => SiteProfile::Shop,
+        _ => return Err(invalid("Choose blog or shop")),
+    };
+    Ok(Site {
+        slug: slug.into(),
+        profile,
+        database,
+        db_user,
+        port: deployment::prompt("Backend port", "3300")?
+            .parse()
+            .map_err(|_| invalid("Invalid port"))?,
+        name: deployment::prompt("Website name", slug)?,
+        url: deployment::prompt("Website URL", "")?,
+        first_name: deployment::prompt("Admin first name", "")?,
+        last_name: deployment::prompt("Admin last name", "")?,
+        admin_username: deployment::prompt("Admin username", "admin")?,
+        admin_email: deployment::prompt("Admin email", "")?,
+        phase: "prepared".into(),
+        install_id: uuid::Uuid::new_v4().to_string(),
+    })
+}
+
+/// Build isolated runtime values without exposing credentials in process arguments.
+/// Tạo cấu hình riêng không lộ credentials qua argv.
+pub fn environment(
+    root: &Path,
+    site: &Site,
+    password: &str,
+    port: u16,
+) -> Result<BTreeMap<String, String>, AppError> {
+    let values = BTreeMap::from([
+        ("APP_ENV".into(), "production".into()),
+        ("APP_HOST".into(), "127.0.0.1".into()),
+        ("APP_PORT".into(), site.port.to_string()),
+        (
+            "DATABASE_URL".into(),
+            database::database_url(&site.database, &site.db_user, password, port)?,
+        ),
+        ("AUTH_JWT_SECRET".into(), deployment::secret()),
+        ("AUTH_JWT_ISSUER".into(), format!("webshop:{}", site.slug)),
+        (
+            "AUTH_JWT_AUDIENCE".into(),
+            format!("webshop:{}:api", site.slug),
+        ),
+        ("SITE_PROFILE".into(), site.profile.as_str().into()),
+        ("WEBSHOP_INSTALL_ID".into(), site.install_id.clone()),
+        (
+            "UPLOADS_DIR".into(),
+            root.join("sites")
+                .join(&site.slug)
+                .join("uploads")
+                .display()
+                .to_string(),
+        ),
+    ]);
+    crate::config::Settings::from_values(&values)
+        .map_err(|_| invalid("Generated settings failed validation"))?;
+    Ok(values)
+}
+
+/// Save a non-secret phase only after its operation completed.
+/// Lưu phase không bí mật sau khi thao tác hoàn thành.
+fn phase(dir: &Path, site: &mut Site, value: &str) -> Result<(), AppError> {
+    site.phase = value.into();
+    deployment::checkpoint(dir, site)
+}
+
+/// Install through explicit root socket, persisted secrets, resumable phases and readiness.
+/// Cài qua root socket, lưu secrets trước DDL, checkpoint tiếp tục và readiness.
+pub async fn execute(args: InstallArgs) -> Result<(), AppError> {
     deployment::require_root()?;
     deployment::validate_root(&args.install_root)?;
     deployment::validate_identifier(&args.site, 24, true)?;
-    if !args.check && !args.install_root.exists() {
-        fs::create_dir_all(&args.install_root)?;
+    let deploy = Deployment::load(&args.install_root.join("bootstrap.toml"))?;
+    if deploy.install_root != args.install_root {
+        return Err(invalid("Bootstrap root mismatch"));
     }
-    let _operation_lock = if args.check {
+    let base = Config {
+        install_root: deploy.install_root.clone(),
+        env_file: PathBuf::new(),
+        public_key: deploy.public_key.clone(),
+        services: vec![],
+        readiness_url: String::new(),
+    };
+    let release = runtime::release_link(&base, "current")?;
+    let manifest = runtime::installed(&base, &release)?;
+    if manifest.version.to_string() != env!("CARGO_PKG_VERSION") {
+        return Err(invalid("Use CLI from the current installed release"));
+    }
+    let _lock = if args.check {
         None
     } else {
         Some(deployment::lock(&args.install_root)?)
     };
-    if !args.check && !args.install_root.join("current").exists() {
-        return Err(invalid(
-            "No current verified release found; run webshop-bootstrap install first",
-        ));
-    }
-    if args.install_root.join("sites").join(&args.site).exists() {
-        return Err(invalid(
-            "Site directory already exists; refusing to overwrite an existing installation",
-        ));
-    }
-    let database = deployment::prompt("Database name", &format!("webshop_{}", args.site))?;
-    let db_user = deployment::prompt("Database user", &format!("webshop_{}", args.site))?;
-    let db_password = deployment::password("Database password")?;
-    let profile_text = deployment::prompt("Website type (blog/shop)", "shop")?;
-    let profile = match profile_text.as_str() {
-        "blog" => SiteProfile::Blog,
-        "shop" => SiteProfile::Shop,
-        _ => return Err(invalid("Website type must be blog or shop")),
-    };
-    let name = deployment::prompt("Website name", &args.site)?;
-    let url = deployment::prompt("Website URL", "https://example.invalid")?;
-    let port: u16 = deployment::prompt("Backend port", "3300")?
-        .parse()
-        .map_err(|_| invalid("Backend port must be valid"))?;
-    let admin_username = deployment::prompt("Admin username", "admin")?;
-    let admin_email = deployment::prompt("Admin email", "admin@example.invalid")?;
-    let admin_password = deployment::password("Admin password")?;
-    let first_name = deployment::prompt("Admin first name", "")?;
-    let last_name = deployment::prompt("Admin last name", "")?;
-    deployment::validate_identifier(&admin_username, 100, false)?;
-    if !admin_email.contains('@') || admin_email.len() > 191 {
-        return Err(invalid("Admin email is invalid"));
-    }
-    let site = Site {
-        slug: args.site.clone(),
-        profile,
-        port,
-        database,
-        db_user,
-        name,
-        url,
-        first_name,
-        last_name,
-        admin_username,
-        admin_email,
-        phase: "provisioning".into(),
-        install_id: uuid::Uuid::new_v4().to_string(),
-    };
-    if args.check {
-        println!("Install preflight passed for site {}.", site.slug);
-        return Ok(());
-    }
-    let dir = args.install_root.join("sites").join(&site.slug);
-    fs::create_dir_all(args.install_root.join("sites"))?;
-    fs::create_dir_all(&dir)?;
-    let service_user = format!("webshop-{}", site.slug);
-    deployment::command(
-        "/usr/sbin/useradd",
-        &[
-            "--system",
-            "--user-group",
-            "--home-dir",
-            dir.to_str().ok_or_else(|| invalid("Invalid site path"))?,
-            "--no-create-home",
-            &service_user,
-        ],
-    )
-    .await
-    .map_err(|_| invalid("Cannot create the site service user; no service was installed"))?;
+    runtime::check_journal(&base)?;
+    let dir = deploy.site_dir(&args.site)?;
     let root = database::root(&args.socket).await?;
-    database::check_available(&root, &site.database, &site.db_user).await?;
-    database::create_database(&root, &site).await?;
-    database::create_user(&root, &site, &db_password).await?;
-    database::grant(&root, &site).await?;
-    let url_db = database::database_url(&site.database, &site.db_user, &db_password, 3306)?;
-    let mut values = BTreeMap::new();
-    values.insert("APP_ENV".into(), "production".into());
-    values.insert("APP_HOST".into(), "127.0.0.1".into());
-    values.insert("APP_PORT".into(), port.to_string());
-    values.insert("DATABASE_URL".into(), url_db);
-    values.insert(
-        "WEBSHOP_ENV_FILE".into(),
-        args.install_root
-            .join("sites")
-            .join(&site.slug)
-            .join("webshop.env")
-            .display()
-            .to_string(),
+    let (mut site, values) = if args.resume {
+        runtime::trusted_path(&dir.join("site.toml"))?;
+        let site: Site = toml::from_str(
+            std::str::from_utf8(&runtime::read_bounded(&dir.join("site.toml"), 65536)?)
+                .map_err(|_| invalid("Invalid checkpoint encoding"))?,
+        )
+        .map_err(|_| invalid("Invalid site checkpoint"))?;
+        validate(&site)?;
+        if site.slug != args.site {
+            return Err(invalid("Site checkpoint mismatch"));
+        }
+        if site.phase == "complete" {
+            println!("Site {} already installed.", site.slug);
+            return Ok(());
+        }
+        runtime::trusted_path(&dir.join("webshop.env"))?;
+        let values = deployment::read_env(&dir.join("webshop.env"))?;
+        if values.get("WEBSHOP_INSTALL_ID") != Some(&site.install_id) {
+            return Err(invalid("Saved credentials belong to another installation"));
+        }
+        (site, values)
+    } else {
+        if fs::symlink_metadata(&dir).is_ok() {
+            return Err(invalid(
+                "Site exists; use --resume for an interrupted install",
+            ));
+        }
+        let site = collect(&args.site)?;
+        validate(&site)?;
+        database::check_available(&root, &site.database, &site.db_user).await?;
+        for other in deploy.sites()? {
+            if other.port == site.port
+                || other.database == site.database
+                || other.db_user == site.db_user
+            {
+                return Err(invalid(
+                    "Site port/database/DB user conflicts with registry",
+                ));
+            }
+        }
+        let listener = std::net::TcpListener::bind(("127.0.0.1", site.port))
+            .map_err(|_| invalid("Backend port already in use"))?;
+        drop(listener);
+        if args.check {
+            println!(
+                "Preflight passed: socket, DB/user collisions, profile and port checked. No writes."
+            );
+            return Ok(());
+        }
+        let db_port: u16 = sqlx::query_scalar("SELECT @@port").fetch_one(&root).await?;
+        let values = environment(
+            &args.install_root,
+            &site,
+            &deployment::password("Database password")?,
+            db_port,
+        )?;
+        println!(
+            "Site {} ({}) | {} | DB {} | user {} | port {}",
+            site.slug,
+            site.profile.as_str(),
+            site.url,
+            site.database,
+            site.db_user,
+            site.port
+        );
+        if deployment::prompt("Create site? type yes", "no")? != "yes" {
+            return Err(invalid("Cancelled; no resources created"));
+        }
+        deployment::directory(&dir, 0o755)?;
+        deployment::write(
+            &dir.join("webshop.env"),
+            deployment::encode_env(&values)?.as_bytes(),
+            0o600,
+        )?;
+        deployment::checkpoint(&dir, &site)?;
+        (site, values)
+    };
+    crate::config::Settings::from_values(&values)
+        .map_err(|_| invalid("Invalid saved runtime settings"))?;
+    let url = values
+        .get("DATABASE_URL")
+        .ok_or_else(|| invalid("Missing saved DATABASE_URL"))?;
+    let parsed = url::Url::parse(url).map_err(|_| invalid("Invalid saved DB URL"))?;
+    if parsed.host_str() != Some("127.0.0.1") || parsed.path() != format!("/{}", site.database) {
+        return Err(invalid("Saved DB URL differs from checkpoint"));
+    }
+    let password = percent_encoding::percent_decode_str(
+        parsed
+            .password()
+            .ok_or_else(|| invalid("Missing DB password"))?,
+    )
+    .decode_utf8()
+    .map_err(|_| invalid("Invalid DB password encoding"))?
+    .into_owned();
+    if matches!(site.phase.as_str(), "prepared" | "creating_database") {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name=?",
+        )
+        .bind(&site.database)
+        .fetch_one(&root)
+        .await?;
+        if count != 0 {
+            return Err(invalid(
+                "CREATE DATABASE was interrupted with existing schema; ownership is ambiguous. Preserve checkpoint for manual recovery; nothing overwritten",
+            ));
+        }
+        phase(&dir, &mut site, "creating_database")?;
+        database::create_database(&root, &site).await?;
+        phase(&dir, &mut site, "database_created")?;
+    }
+    if matches!(site.phase.as_str(), "database_created" | "creating_user") {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mysql.user WHERE User=?")
+            .bind(&site.db_user)
+            .fetch_one(&root)
+            .await?;
+        if count != 0 {
+            return Err(invalid(
+                "CREATE USER was interrupted; existing account is not adopted. Preserve checkpoint for manual recovery",
+            ));
+        }
+        phase(&dir, &mut site, "creating_user")?;
+        database::create_user(&root, &site, &password).await?;
+        phase(&dir, &mut site, "user_created")?;
+    }
+    if site.phase == "user_created" {
+        database::grant(&root, &site).await?;
+        phase(&dir, &mut site, "granted")?;
+    }
+    let pool = database::connect(url).await?;
+    if site.phase == "granted" {
+        database::migrate(&pool, site.profile).await?;
+        phase(&dir, &mut site, "migrated")?;
+    }
+    if site.phase == "migrated" {
+        let marker: Option<String> = sqlx::query_scalar(
+            "SELECT CAST(JSON_UNQUOTE(data) AS CHAR CHARACTER SET utf8mb4) FROM settings WHERE `key`='installation.id'",
+        )
+        .fetch_optional(&pool)
+        .await?;
+        let admin_password = if marker.as_deref() == Some(&site.install_id) {
+            String::new()
+        } else {
+            deployment::password("Admin password")?
+        };
+        database::create_admin(&pool, &site, &admin_password).await?;
+        phase(&dir, &mut site, "admin_created")?;
+    }
+    if !matches!(site.phase.as_str(), "admin_created" | "service_created") {
+        return Err(invalid(
+            "Unknown checkpoint; automatic continuation blocked",
+        ));
+    }
+    setup_service(&args.install_root, &dir, &site).await?;
+    phase(&dir, &mut site, "service_created")?;
+    let policy = deploy.policy(&site)?;
+    runtime::verify_database(&policy, &manifest).await?;
+    deployment::command("/usr/bin/systemctl", &["start", &policy.services[0]]).await?;
+    if let Err(error) = runtime::readiness(&policy, &manifest.version).await {
+        deployment::command("/usr/bin/systemctl", &["stop", &policy.services[0]]).await?;
+        return Err(error);
+    }
+    deployment::command("/usr/bin/systemctl", &["enable", &policy.services[0]]).await?;
+    phase(&dir, &mut site, "complete")?;
+    pool.close().await;
+    root.close().await;
+    println!(
+        "Site {} installed; readiness/version/database confirmed.",
+        site.slug
     );
-    values.insert("AUTH_JWT_SECRET".into(), deployment::secret());
-    values.insert("AUTH_JWT_ISSUER".into(), format!("webshop:{}", site.slug));
-    values.insert(
-        "AUTH_JWT_AUDIENCE".into(),
-        format!("webshop:{}:api", site.slug),
-    );
-    deployment::write(
-        &dir.join("webshop.env"),
-        deployment::encode_env(&values)?.as_bytes(),
-        0o640,
-    )?;
-    let pool = database::connect(values.get("DATABASE_URL").unwrap()).await?;
-    database::migrate(&pool, site.profile).await?;
-    database::create_admin(&pool, &site, &admin_password).await?;
-    let mut complete = site.clone();
-    complete.phase = "complete".into();
-    deployment::write(
-        &dir.join("site.toml"),
-        toml::to_string_pretty(&complete)
-            .map_err(|_| invalid("Cannot encode site registry"))?
-            .as_bytes(),
-        0o640,
-    )?;
+    Ok(())
+}
+
+/// Idempotently prepare a matching site user, uploads and root-owned unit.
+/// Tạo lặp an toàn site user, uploads và unit thuộc root.
+async fn setup_service(root: &Path, dir: &Path, site: &Site) -> Result<(), AppError> {
+    let user = format!("webshop-{}", site.slug);
+    let result = tokio::process::Command::new("/usr/bin/getent")
+        .args(["passwd", &user])
+        .output()
+        .await?;
+    if result.status.success() {
+        let text = String::from_utf8_lossy(&result.stdout);
+        let fields: Vec<_> = text.trim().split(':').collect();
+        if fields.len() != 7
+            || fields[2] == "0"
+            || fields[5] != dir.to_string_lossy()
+            || fields[6] != "/usr/sbin/nologin"
+        {
+            return Err(invalid(
+                "Existing service user has different home/shell; not adopted",
+            ));
+        }
+    } else {
+        deployment::command(
+            "/usr/sbin/useradd",
+            &[
+                "--system",
+                "--user-group",
+                "--shell",
+                "/usr/sbin/nologin",
+                "--home-dir",
+                dir.to_str().ok_or_else(|| invalid("Invalid path"))?,
+                "--no-create-home",
+                &user,
+            ],
+        )
+        .await?;
+    }
+    deployment::directory(&dir.join("backups"), 0o700)?;
     let uploads = dir.join("uploads");
-    fs::create_dir_all(&uploads)?;
+    if !uploads.exists() {
+        deployment::directory(&uploads, 0o750)?;
+    }
+    if !fs::symlink_metadata(&uploads)?.is_dir() {
+        return Err(invalid("Uploads must be a real directory"));
+    }
     deployment::command(
         "/usr/bin/chown",
         &[
-            &format!("root:{service_user}"),
+            &format!("root:{user}"),
             dir.join("webshop.env")
                 .to_str()
-                .ok_or_else(|| invalid("Invalid environment path"))?,
+                .ok_or_else(|| invalid("Invalid path"))?,
+        ],
+    )
+    .await?;
+    deployment::command(
+        "/usr/bin/chmod",
+        &[
+            "0640",
+            dir.join("webshop.env")
+                .to_str()
+                .ok_or_else(|| invalid("Invalid path"))?,
         ],
     )
     .await?;
     deployment::command(
         "/usr/bin/chown",
         &[
-            &format!("{service_user}:{service_user}"),
-            uploads
-                .to_str()
-                .ok_or_else(|| invalid("Invalid uploads path"))?,
+            &format!("{user}:{user}"),
+            uploads.to_str().ok_or_else(|| invalid("Invalid path"))?,
         ],
     )
     .await?;
-    let unit_path = format!("/etc/systemd/system/webshop-{}.service", site.slug);
-    let unit = format!(
-        "[Unit]\nDescription=Webshop site {}\nAfter=network-online.target mariadb.service\nWants=network-online.target\n\n[Service]\nType=simple\nUser={}\nGroup={}\nEnvironmentFile={}\nExecStart={}/current/bin/webshop-server\nWorkingDirectory={}\nRestart=on-failure\nRestartSec=5\nRequiresMountsFor={}\nNoNewPrivileges=true\nPrivateTmp=true\n\n[Install]\nWantedBy=multi-user.target\n",
-        site.slug,
-        service_user,
-        service_user,
-        dir.join("webshop.env").display(),
-        args.install_root.display(),
-        dir.display(),
-        args.install_root.display()
-    );
-    deployment::write(std::path::Path::new(&unit_path), unit.as_bytes(), 0o644)?;
-    deployment::command("/usr/bin/systemctl", &["daemon-reload"]).await?;
-    deployment::command(
-        "/usr/bin/systemctl",
-        &["enable", &format!("webshop-{}.service", site.slug)],
-    )
-    .await?;
-    deployment::command(
-        "/usr/bin/systemctl",
-        &["start", &format!("webshop-{}.service", site.slug)],
-    )
-    .await?;
-    println!("Site {} installed and service started.", site.slug);
-    Ok(())
+    let unit = deployment::service_unit(root, site)?;
+    let path = PathBuf::from(format!("/etc/systemd/system/webshop-{}.service", site.slug));
+    if fs::symlink_metadata(&path).is_ok() {
+        runtime::trusted_path(&path)?;
+        if fs::read_to_string(&path)? != unit {
+            return Err(invalid(
+                "A different systemd unit exists; refusing overwrite",
+            ));
+        }
+    } else {
+        deployment::write(&path, unit.as_bytes(), 0o644)?;
+    }
+    deployment::command("/usr/bin/systemctl", &["daemon-reload"]).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// A fixture never includes a real credential. / Fixture không chứa credentials thật.
+    pub(crate) fn fixture() -> Site {
+        Site {
+            slug: "shop-a".into(),
+            profile: SiteProfile::Shop,
+            port: 3301,
+            database: "shop_a".into(),
+            db_user: "shop_a".into(),
+            name: "Example".into(),
+            url: "https://example.test".into(),
+            first_name: "First".into(),
+            last_name: "Last".into(),
+            admin_username: "admin".into(),
+            admin_email: "admin@example.test".into(),
+            phase: "prepared".into(),
+            install_id: uuid::Uuid::new_v4().to_string(),
+        }
+    }
+    /// Validate names, URL and port before writes. / Kiểm tra tên, URL và port trước khi ghi.
+    #[test]
+    fn validate_rejects_injection_and_invalid_config() {
+        let site = fixture();
+        validate(&site).unwrap();
+        for database in ["mysql;DROP DATABASE mysql", "../db", "", "db%"] {
+            let mut bad = site.clone();
+            bad.database = database.into();
+            assert!(validate(&bad).is_err());
+        }
+        let mut bad = site.clone();
+        bad.port = 0;
+        assert!(validate(&bad).is_err());
+        bad = site;
+        bad.url = "https://user:pass@example.test".into();
+        assert!(validate(&bad).is_err());
+    }
+    /// Generated dotenv isolates credentials and systemd receives only its path.
+    /// Dotenv cô lập credentials; systemd chỉ nhận đường dẫn file.
+    #[test]
+    fn config_and_unit_preserve_site_boundaries() {
+        let site = fixture();
+        let root = Path::new("/home/data/webshop");
+        let first = environment(root, &site, "Password$@:#%\\'\"Unicodeé", 3306).unwrap();
+        let mut other = site.clone();
+        other.slug = "blog-b".into();
+        other.database = "blog_b".into();
+        other.db_user = "blog_b".into();
+        let second = environment(root, &other, "otherpassword", 3306).unwrap();
+        assert_ne!(first["AUTH_JWT_SECRET"], second["AUTH_JWT_SECRET"]);
+        assert_ne!(first["AUTH_JWT_AUDIENCE"], second["AUTH_JWT_AUDIENCE"]);
+        let encoded = deployment::encode_env(&first).unwrap();
+        let decoded: BTreeMap<_, _> = dotenvy::from_read_iter(encoded.as_bytes())
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(decoded, first);
+        let unit = deployment::service_unit(root, &site).unwrap();
+        assert!(!unit.contains("EnvironmentFile="));
+        assert!(!unit.contains("DATABASE_URL"));
+        assert!(
+            unit.contains(
+                "Environment=WEBSHOP_ENV_FILE=/home/data/webshop/sites/shop-a/webshop.env"
+            )
+        );
+        assert!(unit.contains("User=webshop-shop-a"));
+        assert!(unit.contains("RequiresMountsFor=/home/data/webshop\n\n[Service]"));
+    }
 }

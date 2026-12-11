@@ -4,6 +4,18 @@ Tổng hợp các quyết định về bootstrap, install và vận hành nhiề
 này thay thế các giả định cũ về chỉ một site, bootstrap Bash và database tạo thủ
 công trong [install-plan.md](install-plan.md). Một số phần đã có code; trạng thái cụ thể được ghi rõ bên dưới.
 
+
+## Trạng thái triển khai v1.1.1
+
+Hướng dẫn vận hành hiện tại ở [install.md](../install.md). Bản v1.1.1 bổ sung:
+bootstrap `--check`/`--resume`, ghi bootstrap.toml và /etc/webshop/update.toml;
+installer `--resume` giữ env/secret và checkpoint, đọc dotenv chỉ bên trong Rust;
+marker hoàn tất ghi sau readiness; updater đọc registry và cập nhật mọi site
+qua con trỏ chung. Tự động nâng schema/restore DB chưa bật. DDL gián đoạn mà
+không chứng minh được tài nguyên thuộc lần install phải dừng để recovery thủ công.
+
+Các lệnh bên dưới mô tả mục tiêu; dùng install.md để xem cú pháp đã kiểm chứng.
+
 ## 1. Mô hình triển khai
 
 Dùng chung một bộ binary backend, mỗi website chạy một process/service riêng,

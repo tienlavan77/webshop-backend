@@ -285,24 +285,27 @@ impl AuthService {
                 username,
                 email,
                 password_hash,
-                full_name,
-                phone,
                 account_status,
                 is_active
             )
-            VALUES (?, ?, ?, ?, ?, 'active', TRUE)
+            VALUES (?, ?, ?, 'active', TRUE)
             "#,
         )
         .bind(username)
         .bind(email)
         .bind(&password_hash)
-        .bind(request.full_name.as_deref())
-        .bind(request.phone.as_deref())
         .execute(&mut *transaction)
         .await
         .map_err(Self::map_database_error)?;
 
         let user_id = insert_result.last_insert_id();
+        sqlx::query("INSERT INTO user_profiles(user_id,full_name,phone) VALUES(?,?,?)")
+            .bind(user_id)
+            .bind(request.full_name.as_deref())
+            .bind(request.phone.as_deref())
+            .execute(&mut *transaction)
+            .await
+            .map_err(Self::map_database_error)?;
 
         // Tìm role mặc định dành cho tài khoản mới.
         // Find the default role for newly registered accounts.

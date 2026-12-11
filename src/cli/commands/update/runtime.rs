@@ -221,7 +221,16 @@ pub(crate) async fn verify_database(config: &Config, manifest: &Manifest) -> Res
                 .collect::<String>(),
         );
     }
-    if actual != manifest.migrations {
+    let values = crate::cli::commands::deployment::read_env(&config.env_file)?;
+    let expected = match values.get("SITE_PROFILE").map(String::as_str) {
+        Some("blog") => crate::infrastructure::database::profile::expected_history(
+            &manifest.migrations,
+            crate::infrastructure::database::profile::SiteProfile::Blog,
+        ),
+        None | Some("shop") => manifest.migrations.clone(),
+        _ => return Err(invalid("Invalid SITE_PROFILE")),
+    };
+    if actual != expected {
         return Err(invalid(
             "Database migration history differs from signed release; update blocked (schema upgrades require the backup/migration workflow)",
         ));
@@ -408,12 +417,16 @@ trait ActivationOps {
 }
 
 /// Production systemd and HTTP adapter. / Adapter systemd và HTTP production.
-struct Systemd<'a>(&'a Config);
+struct Systemd<'a>(&'a Config, &'a [Config], std::cell::RefCell<Vec<String>>);
 
 impl ActivationOps for Systemd<'_> {
     /// Query systemd service state. / Truy vấn trạng thái service systemd.
     async fn active(&self, service: &str) -> Result<bool, AppError> {
-        systemctl("is-active", service).await
+        let active = systemctl("is-active", service).await?;
+        if active {
+            self.2.borrow_mut().push(service.to_owned());
+        }
+        Ok(active)
     }
     /// Apply bounded systemd transitions. / Thực hiện chuyển trạng thái systemd có timeout.
     async fn action(&self, action: &str, services: &[String]) -> Result<(), AppError> {
@@ -421,7 +434,15 @@ impl ActivationOps for Systemd<'_> {
     }
     /// Verify HTTP readiness and database health. / Xác minh HTTP readiness và database.
     async fn ready(&self, version: &Version) -> Result<(), AppError> {
-        readiness(self.0, version).await
+        if self.1.is_empty() {
+            return readiness(self.0, version).await;
+        }
+        for policy in self.1 {
+            if self.2.borrow().contains(&policy.services[0]) {
+                readiness(policy, version).await?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -441,9 +462,7 @@ async fn activate<O: ActivationOps>(
             active.push(service.clone());
         }
     }
-    if !active.contains(&config.services[0]) {
-        return Err(invalid("Primary service must be active before update"));
-    }
+
     let mut state = Journal {
         phase: "stopping".into(),
         from: from.into(),
@@ -496,14 +515,50 @@ pub(crate) fn check_journal(config: &Config) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Validate every site's file boundary before fleet update. / Kiểm tra ranh giới file mọi site trước update chung.
+fn validate_policy(config: &Config) -> Result<(), AppError> {
+    model::validate_config(config)?;
+    trusted_path(&config.env_file)?;
+    use std::os::unix::fs::PermissionsExt;
+    if fs::metadata(&config.env_file)?.permissions().mode() & 0o007 != 0 {
+        return Err(invalid("Site env is world-accessible"));
+    }
+    Ok(())
+}
+
 /// Orchestrate read-only discovery or a locked signed binary update without DB writes.
 /// Điều phối kiểm tra chỉ đọc hoặc cập nhật binary đã ký có khóa, không ghi DB.
 pub async fn execute(args: UpdateArgs) -> Result<(), AppError> {
-    let config: Config = toml::from_str(
-        std::str::from_utf8(&read_bounded(&args.config, 65536)?)
-            .map_err(|_| invalid("Configuration is not UTF-8"))?,
-    )
-    .map_err(|_| invalid("Invalid update.toml"))?;
+    let config_text = std::str::from_utf8(&read_bounded(&args.config, 65536)?)
+        .map_err(|_| invalid("Invalid update configuration encoding"))?
+        .to_owned();
+    let fleet = toml::from_str::<crate::cli::commands::deployment::Deployment>(&config_text).ok();
+    let policies: Vec<Config> = if let Some(deployment) = &fleet {
+        trusted_path(&args.config)?;
+        deployment
+            .sites()?
+            .iter()
+            .map(|site| deployment.policy(site))
+            .collect::<Result<_, _>>()?
+    } else {
+        Vec::new()
+    };
+    if fleet.is_some() && policies.is_empty() {
+        return Err(invalid(
+            "No completed sites registered; install a site first",
+        ));
+    }
+    let config: Config = if let Some(deployment) = &fleet {
+        let mut config = deployment.policy(&deployment.sites()?[0])?;
+        config.services = policies.iter().flat_map(|p| p.services.clone()).collect();
+        config
+    } else {
+        toml::from_str(
+            std::str::from_utf8(&read_bounded(&args.config, 65536)?)
+                .map_err(|_| invalid("Configuration is not UTF-8"))?,
+        )
+        .map_err(|_| invalid("Invalid update.toml"))?
+    };
     model::validate_config(&config)?;
     trusted_path(&args.config)?;
     trusted_path(&config.install_root)?;
@@ -537,6 +592,24 @@ pub async fn execute(args: UpdateArgs) -> Result<(), AppError> {
     } else {
         None
     };
+    if let Some(deployment) = &fleet {
+        let refreshed: Vec<Config> = deployment
+            .sites()?
+            .iter()
+            .map(|s| deployment.policy(s))
+            .collect::<Result<_, _>>()?;
+        if refreshed.len() != policies.len()
+            || refreshed.iter().zip(&policies).any(|(a, b)| {
+                a.env_file != b.env_file
+                    || a.services != b.services
+                    || a.readiness_url != b.readiness_url
+            })
+        {
+            return Err(invalid(
+                "Site registry changed while acquiring update lock; retry",
+            ));
+        }
+    }
     check_journal(&config)?;
     let current_path = release_link(&config, "current")?;
     trusted_path(&current_path)?;
@@ -544,7 +617,13 @@ pub async fn execute(args: UpdateArgs) -> Result<(), AppError> {
     if current.version != Version::parse(env!("CARGO_PKG_VERSION")).unwrap() {
         return Err(invalid("Run the CLI from the current installed release"));
     }
-    verify_database(&config, &current).await?;
+    for policy in &policies {
+        validate_policy(policy)?;
+        verify_database(policy, &current).await?;
+    }
+    if policies.is_empty() {
+        verify_database(&config, &current).await?;
+    }
     if args.rollback {
         let previous_path = release_link(&config, "previous")?;
         trusted_path(&previous_path)?;
@@ -561,7 +640,7 @@ pub async fn execute(args: UpdateArgs) -> Result<(), AppError> {
             &previous_path,
             &current.version,
             &previous.version,
-            &Systemd(&config),
+            &Systemd(&config, &policies, Default::default()),
         )
         .await?;
         println!(
@@ -709,14 +788,19 @@ pub async fn execute(args: UpdateArgs) -> Result<(), AppError> {
         File::open(config.install_root.join("releases"))?.sync_all()?;
     }
     // Revalidate immediately before stopping writers; nothing mutates the DB in this updater.
-    verify_database(&config, &candidate).await?;
+    for policy in &policies {
+        verify_database(policy, &candidate).await?;
+    }
+    if policies.is_empty() {
+        verify_database(&config, &candidate).await?;
+    }
     activate(
         &config,
         &current_path,
         &destination,
         &current.version,
         &candidate.version,
-        &Systemd(&config),
+        &Systemd(&config, &policies, Default::default()),
     )
     .await?;
     println!(
@@ -741,7 +825,7 @@ mod tests {
     impl ActivationOps for FakeServices {
         /// Model the configured primary service as running. / Mô phỏng service chính đang chạy.
         async fn active(&self, service: &str) -> Result<bool, AppError> {
-            Ok(service == "webshop.service")
+            Ok(service == "webshop.service" || service == "webshop-second.service")
         }
         /// Record transitions without touching systemd. / Ghi nhận chuyển trạng thái không gọi systemd.
         async fn action(&self, action: &str, services: &[String]) -> Result<(), AppError> {
@@ -827,6 +911,56 @@ mod tests {
             public_key: String::new(),
             services: vec!["webshop.service".into()],
             readiness_url: "http://127.0.0.1:3300/api/health/ready".into(),
+        }
+    }
+
+    /// Apply a common pointer and rollback both active sites together on failure.
+    /// Đổi con trỏ chung và rollback cả hai site đang chạy khi thất bại.
+    #[tokio::test]
+    async fn fleet_activation_rolls_back_all_active_sites() {
+        for fail_new in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut config = policy(temp.path());
+            config.services = vec![
+                "webshop.service".into(),
+                "webshop-second.service".into(),
+                "webshop-worker.service".into(),
+            ];
+            let from = temp.path().join("releases/v1.1.0");
+            let to = temp.path().join("releases/v1.1.1");
+            fs::create_dir_all(&from).unwrap();
+            fs::create_dir_all(&to).unwrap();
+            switch(&config, "current", &from).unwrap();
+            let ops = FakeServices {
+                fail_new,
+                fail_old: false,
+                calls: Default::default(),
+            };
+            let result = activate(
+                &config,
+                &from,
+                &to,
+                &Version::new(1, 1, 0),
+                &Version::new(1, 2, 0),
+                &ops,
+            )
+            .await;
+            assert_eq!(result.is_err(), fail_new);
+            let calls = ops.calls.borrow();
+            assert!(calls.contains(
+                &"stop:webshop.service,webshop-second.service,webshop-worker.service".into()
+            ));
+            assert!(
+                calls
+                    .iter()
+                    .filter(|s| s.starts_with("start:"))
+                    .all(|s| s == "start:webshop.service,webshop-second.service")
+            );
+            assert_eq!(
+                release_link(&config, "current").unwrap(),
+                if fail_new { from } else { to }
+            );
+            check_journal(&config).unwrap();
         }
     }
 
