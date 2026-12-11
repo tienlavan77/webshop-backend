@@ -50,6 +50,16 @@ pub(crate) fn client() -> Result<reqwest::Client, AppError> {
         .map_err(|_| invalid("Cannot initialize HTTPS client"))
 }
 
+/// Select JSON metadata versus binary asset negotiation for GitHub API endpoints.
+/// Chọn header JSON metadata hoặc binary asset đúng endpoint GitHub.
+fn github_accept(url: &str) -> &'static str {
+    if url.contains("/releases/assets/") {
+        "application/octet-stream"
+    } else {
+        "application/vnd.github+json"
+    }
+}
+
 /// Download a bounded API response; omit URLs/tokens from network errors.
 /// Tải response API có giới hạn; không đưa URL/token vào lỗi mạng.
 pub async fn download(
@@ -65,7 +75,7 @@ pub async fn download(
     if !url.starts_with(&prefix) {
         return Err(invalid("Unexpected GitHub asset URL"));
     }
-    let mut request = client.get(url).header("Accept", "application/octet-stream");
+    let mut request = client.get(url).header("Accept", github_accept(url));
     if let Ok(token) = std::env::var("WEBSHOP_GITHUB_TOKEN") {
         request = request.bearer_auth(token);
     }
@@ -813,6 +823,30 @@ pub async fn execute(args: UpdateArgs) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Metadata endpoints require JSON; only asset endpoints accept octet-stream.
+    /// Metadata cần JSON; chỉ endpoint asset nhận octet-stream.
+    #[test]
+    fn github_metadata_and_assets_use_different_accept_headers() {
+        assert_eq!(
+            github_accept(
+                "https://api.github.com/repos/tienlavan77/webshop-backend/releases/latest"
+            ),
+            "application/vnd.github+json"
+        );
+        assert_eq!(
+            github_accept(
+                "https://api.github.com/repos/tienlavan77/webshop-backend/releases/tags/v1.1.2"
+            ),
+            "application/vnd.github+json"
+        );
+        assert_eq!(
+            github_accept(
+                "https://api.github.com/repos/tienlavan77/webshop-backend/releases/assets/123"
+            ),
+            "application/octet-stream"
+        );
+    }
 
     /// Isolated service adapter for exercising real activation and recovery paths.
     /// Adapter service độc lập để chạy luồng kích hoạt và phục hồi thật.

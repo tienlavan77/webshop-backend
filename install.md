@@ -1,4 +1,4 @@
-# Cài binary Webshop trên VPS — v1.1.1
+# Cài binary Webshop trên VPS — v1.1.2
 
 Bộ cài dành cho Linux x86_64 GNU; không cần Rust/Cargo trên VPS. Kiểm tra yêu cầu
 glibc trong release manifest. Không dùng bộ cài v1.1.0 cho bản cài mới.
@@ -9,9 +9,9 @@ Chạy trong một thư mục trống trên VPS:
 
 ```bash
 curl --fail --location --output webshop-bootstrap \
-  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.1/webshop-bootstrap-v1.1.1-x86_64-unknown-linux-gnu
+  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.2/webshop-bootstrap-v1.1.2-x86_64-unknown-linux-gnu
 curl --fail --location --output SHA256SUMS \
-  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.1/SHA256SUMS
+  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.2/SHA256SUMS
 ```
 
 Kiểm tra SHA-256 bootstrap theo giá trị công bố trên trang Release trước khi cấp
@@ -22,9 +22,9 @@ nguồn tải rồi coi đó là bằng chứng tin cậy.
 Tên file cục bộ đã đổi thành `webshop-bootstrap`, nên dùng đúng dòng checksum:
 
 ```bash
-awk '$2 == "webshop-bootstrap-v1.1.1-x86_64-unknown-linux-gnu" {print $1 "  webshop-bootstrap"}' SHA256SUMS | sha256sum --check --strict
+awk '$2 == "webshop-bootstrap-v1.1.2-x86_64-unknown-linux-gnu" {print $1 "  webshop-bootstrap"}' SHA256SUMS | sha256sum --check --strict
 chmod +x webshop-bootstrap
-./webshop-bootstrap install --version 1.1.1 --check
+./webshop-bootstrap install --version 1.1.2 --check
 ```
 
 `--check` tải và kiểm tra manifest/chữ ký, archive, binary, glibc và version CLI;
@@ -39,7 +39,7 @@ Thư mục cha của install_root phải thuộc root, không cho group/other gh
 Ví dụ `/home/data` đã mount SSD và có quyền phù hợp:
 
 ```bash
-sudo ./webshop-bootstrap install --version 1.1.1 --install-root /home/data/webshop
+sudo ./webshop-bootstrap install --version 1.1.2 --install-root /home/data/webshop
 sudo webshop install --site shop-a --install-root /home/data/webshop
 ```
 
@@ -65,7 +65,7 @@ proxy và HTTPS không được tự tạo ở bước install.
 ## Tiếp tục khi gián đoạn
 
 ```bash
-sudo ./webshop-bootstrap install --version 1.1.1 --install-root /home/data/webshop --resume
+sudo ./webshop-bootstrap install --version 1.1.2 --install-root /home/data/webshop --resume
 sudo webshop install --site shop-a --install-root /home/data/webshop --resume
 ```
 
@@ -91,7 +91,7 @@ tra readiness từng site. Site chưa hoàn tất hoặc DB lỗi chặn update 
 Không ghi đè env/uploads; release đổi schema vẫn bị chặn cho đến khi có workflow
 backup/migrate/recovery. Rollback chỉ dành cho binary cùng schema.
 
-Khóa của v1.1.1 khác bộ release thử v1.1.0. Không tự xoay khóa của bản cài cũ;
+Khóa của v1.1.2 khác bộ release thử v1.1.0. Không tự xoay khóa của bản cài cũ;
 không dùng bootstrap ghi đè bản có site. Cần xác minh khóa và chuyển cấu hình
 quản trị có chủ đích nếu đã cài v1.1.0.
 

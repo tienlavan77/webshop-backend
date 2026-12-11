@@ -5,9 +5,9 @@ này thay thế các giả định cũ về chỉ một site, bootstrap Bash và
 công trong [install-plan.md](install-plan.md). Một số phần đã có code; trạng thái cụ thể được ghi rõ bên dưới.
 
 
-## Trạng thái triển khai v1.1.1
+## Trạng thái triển khai v1.1.2
 
-Hướng dẫn vận hành hiện tại ở [install.md](../install.md). Bản v1.1.1 bổ sung:
+Hướng dẫn vận hành hiện tại ở [install.md](../install.md). Bản v1.1.2 bổ sung:
 bootstrap `--check`/`--resume`, ghi bootstrap.toml và /etc/webshop/update.toml;
 installer `--resume` giữ env/secret và checkpoint, đọc dotenv chỉ bên trong Rust;
 marker hoàn tất ghi sau readiness; updater đọc registry và cập nhật mọi site
