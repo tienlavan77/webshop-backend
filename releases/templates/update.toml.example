@@ -2,6 +2,6 @@
 # Chính sách cập nhật một site. Pin public key qua kênh tin cậy.
 install_root = "/home/data/webshop"
 env_file = "/home/data/webshop/shared/webshop.env"
-public_key = "RWRYSX2uS0UF4tkHvmce5Lzmbd1vuVRMn78Zuv1y+CGTPou8N4lXgOay"
+public_key = "RWRf3uo6kj47NzyWsdOcghfMDqR1H473Fy0gpEjq1SJYEgpd+cL8mgMN"
 services = ["webshop.service"]
 readiness_url = "http://127.0.0.1:3300/api/health/ready"
