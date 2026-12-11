@@ -1,0 +1,26 @@
+-- Order header schema for imported and native Webshop orders.
+CREATE TABLE orders (
+ id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+ order_number VARCHAR(100) NOT NULL,
+ user_id BIGINT UNSIGNED NULL,
+ customer_email VARCHAR(320) NULL,
+ currency_code CHAR(3) NOT NULL DEFAULT 'VND',
+ order_status VARCHAR(40) NOT NULL DEFAULT 'pending',
+ payment_status VARCHAR(30) NOT NULL DEFAULT 'unknown',
+ prices_include_tax BOOLEAN NOT NULL DEFAULT FALSE,
+ subtotal_amount DECIMAL(19,4) NOT NULL DEFAULT 0,
+ discount_amount DECIMAL(19,4) NOT NULL DEFAULT 0,
+ shipping_amount DECIMAL(19,4) NOT NULL DEFAULT 0,
+ fee_amount DECIMAL(19,4) NOT NULL DEFAULT 0,
+ tax_amount DECIMAL(19,4) NOT NULL DEFAULT 0,
+ total_amount DECIMAL(19,4) NOT NULL DEFAULT 0,
+ refunded_amount DECIMAL(19,4) NOT NULL DEFAULT 0,
+ customer_note TEXT NULL,
+ placed_at DATETIME(6) NOT NULL,
+ paid_at DATETIME(6) NULL,
+ completed_at DATETIME(6) NULL,
+ created_at DATETIME(6) NOT NULL,
+ updated_at DATETIME(6) NOT NULL,
+ PRIMARY KEY(id), UNIQUE KEY uq_orders_number(order_number), KEY idx_orders_user_date(user_id,placed_at), KEY idx_orders_status_date(order_status,placed_at),
+ CONSTRAINT fk_orders_user FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -1,3 +1,5 @@
+//! Unified registered user and customer profile contracts.
+//! Hợp đồng user và hồ sơ customer hợp nhất.
 use serde::{Deserialize, Serialize};
 
 /// Đại diện cho tài khoản người dùng trong database.
@@ -8,7 +10,11 @@ pub struct User {
     pub username: String,
     pub email: String,
     pub password_hash: String,
+    pub full_name: Option<String>,
+    pub phone: Option<String>,
+    pub customer_code: Option<String>,
     pub is_active: bool,
+    pub account_status: String,
 }
 
 /// Dữ liệu cần thiết để tạo tài khoản người dùng mới.
@@ -18,4 +24,13 @@ pub struct NewUser {
     pub username: String,
     pub email: String,
     pub password_hash: String,
+}
+
+/// Optional profile fields for a registered customer account.
+/// Các trường hồ sơ tùy chọn của tài khoản customer đã đăng ký.
+#[derive(Debug, Clone, Default)]
+pub struct UserProfileFields {
+    pub full_name: Option<String>,
+    pub phone: Option<String>,
+    pub customer_code: Option<String>,
 }

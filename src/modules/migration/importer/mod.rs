@@ -1,6 +1,26 @@
 //! Migration module orchestration and safe preflight execution.
 //! Điều phối module migration và chạy preflight an toàn.
 
+pub mod attributes;
+pub mod cms;
+pub mod common;
+pub mod coupons;
+pub mod customers;
+pub mod inventory;
+pub mod media;
+mod order_money;
+mod order_source;
+pub mod orders;
+pub mod payments;
+pub mod products;
+pub mod refunds;
+pub mod seo;
+pub mod shipping;
+pub mod taxonomy;
+mod user_source;
+pub mod users;
+pub mod variants;
+
 use std::collections::BTreeSet;
 
 use serde::Serialize;
@@ -18,10 +38,14 @@ pub enum MigrationModule {
     Media,
     Cms,
     Products,
+    Variants,
+    Attributes,
     Inventory,
     Customers,
     Orders,
     Payments,
+    Shipping,
+    Refunds,
     Coupons,
     Seo,
     Validate,
@@ -37,10 +61,14 @@ impl MigrationModule {
             "media" => Ok(Self::Media),
             "cms" => Ok(Self::Cms),
             "products" => Ok(Self::Products),
+            "variants" => Ok(Self::Variants),
+            "attributes" => Ok(Self::Attributes),
             "inventory" => Ok(Self::Inventory),
             "customers" => Ok(Self::Customers),
             "orders" => Ok(Self::Orders),
             "payments" => Ok(Self::Payments),
+            "shipping" => Ok(Self::Shipping),
+            "refunds" => Ok(Self::Refunds),
             "coupons" => Ok(Self::Coupons),
             "seo" => Ok(Self::Seo),
             "validate" => Ok(Self::Validate),
@@ -57,10 +85,14 @@ impl MigrationModule {
             Self::Media => "media",
             Self::Cms => "cms",
             Self::Products => "products",
+            Self::Variants => "variants",
+            Self::Attributes => "attributes",
             Self::Inventory => "inventory",
             Self::Customers => "customers",
             Self::Orders => "orders",
             Self::Payments => "payments",
+            Self::Shipping => "shipping",
+            Self::Refunds => "refunds",
             Self::Coupons => "coupons",
             Self::Seo => "seo",
             Self::Validate => "validate",
@@ -89,6 +121,40 @@ impl MigrationOrchestrator {
         source: &WordPressSource,
         module: MigrationModule,
     ) -> Result<MigrationReport, String> {
+        if matches!(
+            module,
+            MigrationModule::Orders
+                | MigrationModule::Payments
+                | MigrationModule::Shipping
+                | MigrationModule::Refunds
+        ) {
+            let mut report = orders::import_orders(source, &self.target, false).await?;
+            report.module = module.as_str().into();
+            return Ok(report);
+        }
+        if matches!(module, MigrationModule::Users | MigrationModule::Customers) {
+            let mut report = users::import_users(source, &self.target, false).await?;
+            report.module = module.as_str().into();
+            return Ok(report);
+        }
+        if module == MigrationModule::Attributes {
+            return attributes::import_attributes(source, &self.target, false).await;
+        }
+        if module == MigrationModule::Taxonomy {
+            return taxonomy::import_taxonomy(source, &self.target, false).await;
+        }
+        if module == MigrationModule::Variants {
+            return variants::import_variants(source, &self.target, false).await;
+        }
+        if module == MigrationModule::Cms {
+            return cms::import_cms(source, &self.target, false).await;
+        }
+        if module == MigrationModule::Seo {
+            return seo::import_seo(source, &self.target, false).await;
+        }
+        if module == MigrationModule::Media {
+            return media::import_media(source, &self.target, false).await;
+        }
         let name = module.as_str();
         validator::validate_source(source, name).await?;
         let checked = if module == MigrationModule::Validate {
@@ -105,6 +171,57 @@ impl MigrationOrchestrator {
         })
     }
 
+    /// Run one module, refusing unsupported writes instead of silently changing partial data.
+    /// Chạy một module và từ chối ghi nếu importer thật chưa sẵn sàng.
+    pub async fn run(
+        &self,
+        source: &WordPressSource,
+        module: MigrationModule,
+        confirm: bool,
+    ) -> Result<MigrationReport, String> {
+        let report = self.preflight(source, module).await?;
+        if !confirm {
+            return Ok(report);
+        }
+        match module {
+            MigrationModule::Attributes => {
+                attributes::import_attributes(source, &self.target, true).await
+            }
+            MigrationModule::Users => users::import_users(source, &self.target, true).await,
+            MigrationModule::Cms => cms::import_cms(source, &self.target, true).await,
+            MigrationModule::Media => media::import_media(source, &self.target, true).await,
+            MigrationModule::Products => {
+                products::import_products(source, &self.target, true).await
+            }
+            MigrationModule::Taxonomy => {
+                taxonomy::import_taxonomy(source, &self.target, true).await
+            }
+            MigrationModule::Seo => seo::import_seo(source, &self.target, true).await,
+            MigrationModule::Coupons => coupons::import_coupons(source, &self.target, true).await,
+            MigrationModule::Inventory => {
+                inventory::import_inventory(source, &self.target, true).await
+            }
+            MigrationModule::Orders => orders::import_orders(source, &self.target, true).await,
+            MigrationModule::Customers => {
+                customers::import_customers(source, &self.target, true).await
+            }
+            MigrationModule::Variants => {
+                variants::import_variants(source, &self.target, true).await
+            }
+            MigrationModule::Payments => {
+                payments::import_payments(source, &self.target, true).await
+            }
+            MigrationModule::Shipping => {
+                shipping::import_shipping(source, &self.target, true).await
+            }
+            MigrationModule::Refunds => refunds::import_refunds(source, &self.target, true).await,
+            _ => Err(format!(
+                "confirm importer for module '{}' is not implemented yet; preflight completed without writes",
+                module.as_str()
+            )),
+        }
+    }
+
     /// Return the dependency-safe order for a requested module set.
     /// Trả về thứ tự an toàn theo dependency cho tập module được yêu cầu.
     pub fn order(modules: &[MigrationModule]) -> Vec<MigrationModule> {
@@ -114,10 +231,14 @@ impl MigrationOrchestrator {
             MigrationModule::Media,
             MigrationModule::Cms,
             MigrationModule::Products,
+            MigrationModule::Variants,
+            MigrationModule::Attributes,
             MigrationModule::Inventory,
             MigrationModule::Customers,
             MigrationModule::Orders,
             MigrationModule::Payments,
+            MigrationModule::Shipping,
+            MigrationModule::Refunds,
             MigrationModule::Coupons,
             MigrationModule::Seo,
             MigrationModule::Validate,

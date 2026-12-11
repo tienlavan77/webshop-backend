@@ -1,6 +1,6 @@
 [package]
 name = "webshop-backend"
-version = "0.1.0"
+version = "1.1.0"
 edition = "2024"
 description = "Rust backend for the Webshop shopping application"
 license = "MIT"
@@ -42,8 +42,10 @@ jsonwebtoken = "9"
 rand = "0.8"
 sha2 = "0.10"
 chrono = "0.4"
+chrono-tz = "0.10"
 url = "2"
 rpassword = "7"
+scraper = { version = "0.24", default-features = false }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

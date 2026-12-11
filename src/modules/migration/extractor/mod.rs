@@ -8,8 +8,10 @@ use super::source::WordPressSource;
 pub async fn count_module_rows(source: &WordPressSource, module: &str) -> Result<u64, String> {
     let table = match module {
         "users" => "users",
-        "cms" | "products" | "customers" | "orders" => "posts",
+        "cms" | "products" | "variants" | "customers" | "orders" | "payments" | "shipping"
+        | "refunds" | "coupons" | "inventory" => "posts",
         "media" => "posts",
+        "attributes" => "woocommerce_attribute_taxonomies",
         "taxonomy" => "terms",
         "seo" => "postmeta",
         other => return Err(format!("unsupported migration module: {other}")),

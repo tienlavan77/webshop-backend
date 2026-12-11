@@ -14,6 +14,48 @@ pub struct MigrationReport {
     pub existing: u64,
     pub skipped: u64,
     pub errors: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seo: Option<super::importer::seo::SeoReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order_warnings: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attributes: Option<super::importer::attributes::AttributeReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cms_timestamp_fallbacks: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cms_generated_slugs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cms_missing_authors: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variants_generated_skus: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variants_orphaned: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cms_featured_images_pending: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cms_featured_images_updated: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cms_term_assignments_pending: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cms_term_assignments_inserted: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cms_contents_pending: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cms_contents_updated: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_metadata_checked: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_metadata_inserted: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_metadata_existing: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_metadata_pending: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taxonomy_parent_links: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taxonomy_parents_pending: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taxonomy_parents_updated: Option<u64>,
 }
 
 /// A safe migration error entry without source values or credentials.

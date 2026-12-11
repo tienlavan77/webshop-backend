@@ -4,7 +4,6 @@
 pub mod auth;
 pub mod catalog;
 pub mod commerce;
-pub mod customers;
 pub mod health;
 pub mod inventory;
 pub mod migration;

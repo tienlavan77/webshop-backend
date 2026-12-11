@@ -9,7 +9,7 @@ use serde::Serialize;
 pub struct OrderResponse {
     pub id: u64,
     pub order_number: String,
-    pub customer_id: Option<u64>,
+    pub user_id: Option<u64>,
     pub customer_email: String,
     pub currency_code: String,
     pub subtotal_amount: f64,
@@ -25,7 +25,7 @@ impl From<Order> for OrderResponse {
         Self {
             id: o.id,
             order_number: o.order_number,
-            customer_id: o.customer_id,
+            user_id: o.user_id,
             customer_email: o.customer_email,
             currency_code: o.currency_code,
             subtotal_amount: o.subtotal_amount,

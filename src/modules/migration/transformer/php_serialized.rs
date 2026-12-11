@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 #[derive(Debug, PartialEq)]
-pub(super) enum Value {
+pub(crate) enum Value {
     Text(String),
     Bool(bool),
     Array(BTreeMap<String, Value>),
@@ -12,7 +12,7 @@ pub(super) enum Value {
 
 /// Parse a complete bounded PHP array, rejecting objects, duplicate keys and trailing bytes.
 /// Đọc hết mảng PHP với giới hạn kích thước/độ sâu, từ chối object và khóa trùng.
-pub(super) fn parse(text: &str) -> Result<Value, String> {
+pub(crate) fn parse(text: &str) -> Result<Value, String> {
     if text.len() > 1_048_576 {
         return Err("serialized payload exceeds 1 MiB".into());
     }
@@ -29,7 +29,7 @@ pub(super) fn parse(text: &str) -> Result<Value, String> {
 
 /// Extract a map of boolean permissions without flattening unsupported types.
 /// Chỉ chấp nhận capability boolean; không ép kiểu giá trị quyền khác.
-pub(super) fn booleans(text: &str) -> Result<BTreeMap<String, bool>, String> {
+pub(crate) fn booleans(text: &str) -> Result<BTreeMap<String, bool>, String> {
     let Value::Array(entries) = parse(text)? else {
         return Err("expected capability array".into());
     };
@@ -44,7 +44,7 @@ pub(super) fn booleans(text: &str) -> Result<BTreeMap<String, bool>, String> {
 
 /// Extract the discovered WordPress role registry and validate its permission definitions.
 /// Đọc danh mục role WordPress đã khai báo, không đoán role theo tên capability.
-pub(super) fn registry(text: &str) -> Result<BTreeMap<String, String>, String> {
+pub(crate) fn registry(text: &str) -> Result<BTreeMap<String, String>, String> {
     let Value::Array(entries) = parse(text)? else {
         return Err("expected role registry array".into());
     };
@@ -130,6 +130,26 @@ impl Parser<'_> {
         }
         match self.bytes.get(self.offset) {
             Some(b's') => Ok(Value::Text(self.string()?)),
+            Some(b'i') | Some(b'd') => {
+                self.offset += 1;
+                self.byte(b':')?;
+                let start = self.offset;
+                while self.bytes.get(self.offset).is_some_and(|b| *b != b';') {
+                    self.offset += 1;
+                }
+                let value = std::str::from_utf8(&self.bytes[start..self.offset])
+                    .map_err(|_| "invalid numeric UTF-8")?
+                    .to_owned();
+                if value.is_empty()
+                    || !value
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || b == b'-' || b == b'.')
+                {
+                    return Err("unsupported serialized numeric format".into());
+                }
+                self.byte(b';')?;
+                Ok(Value::Text(value))
+            }
             Some(b'b') => {
                 self.byte(b'b')?;
                 self.byte(b':')?;
@@ -153,7 +173,10 @@ impl Parser<'_> {
                 self.byte(b'{')?;
                 let mut entries = BTreeMap::new();
                 for _ in 0..count {
-                    let key = self.string()?;
+                    let key = match self.value(depth + 1)? {
+                        Value::Text(key) => key,
+                        _ => return Err("invalid serialized array key".into()),
+                    };
                     let value = self.value(depth + 1)?;
                     if entries.insert(key, value).is_some() {
                         return Err("duplicate serialized key".into());

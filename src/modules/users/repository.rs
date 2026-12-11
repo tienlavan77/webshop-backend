@@ -1,3 +1,5 @@
+//! Unified registered user and customer profile contracts.
+//! Hợp đồng user và hồ sơ customer hợp nhất.
 use sqlx::MySqlPool;
 
 use crate::modules::users::model::{NewUser, User};
@@ -32,7 +34,7 @@ impl UserRepository {
     pub async fn find_by_id(pool: &MySqlPool, id: u64) -> Result<Option<User>, sqlx::Error> {
         sqlx::query_as::<_, User>(
             r#"
-            SELECT id, username, email, password_hash, is_active
+            SELECT id, username, email, password_hash, full_name, phone, customer_code, is_active, account_status
             FROM users
             WHERE id = ?
             LIMIT 1
@@ -51,7 +53,7 @@ impl UserRepository {
     ) -> Result<Option<User>, sqlx::Error> {
         sqlx::query_as::<_, User>(
             r#"
-            SELECT id, username, email, password_hash, is_active
+            SELECT id, username, email, password_hash, full_name, phone, customer_code, is_active, account_status
             FROM users
             WHERE username = ?
             LIMIT 1
@@ -67,7 +69,7 @@ impl UserRepository {
     pub async fn find_by_email(pool: &MySqlPool, email: &str) -> Result<Option<User>, sqlx::Error> {
         sqlx::query_as::<_, User>(
             r#"
-            SELECT id, username, email, password_hash, is_active
+            SELECT id, username, email, password_hash, full_name, phone, customer_code, is_active, account_status
             FROM users
             WHERE email = ?
             LIMIT 1
@@ -83,7 +85,7 @@ impl UserRepository {
     pub async fn find_all(pool: &MySqlPool) -> Result<Vec<User>, sqlx::Error> {
         sqlx::query_as::<_, User>(
             r#"
-            SELECT id, username, email, password_hash, is_active
+            SELECT id, username, email, password_hash, full_name, phone, customer_code, is_active, account_status
             FROM users
             ORDER BY id ASC
             "#,
@@ -134,5 +136,21 @@ impl UserRepository {
         .await?;
 
         Ok(result.rows_affected() > 0)
+    }
+    /// Persist profile fields without changing credentials or identity email.
+    /// Lưu hồ sơ mà không đổi credential hoặc email identity.
+    pub async fn update_profile(
+        pool: &MySqlPool,
+        id: u64,
+        profile: &super::model::UserProfileFields,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE users SET full_name=?,phone=?,customer_code=? WHERE id=?")
+            .bind(&profile.full_name)
+            .bind(&profile.phone)
+            .bind(&profile.customer_code)
+            .bind(id)
+            .execute(pool)
+            .await?;
+        Ok(())
     }
 }

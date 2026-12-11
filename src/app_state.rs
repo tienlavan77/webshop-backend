@@ -1,11 +1,10 @@
+//! Unified registered user and customer profile contracts.
+//! Hợp đồng user và hồ sơ customer hợp nhất.
 use sqlx::MySqlPool;
 
 use crate::{
     config::AuthSettings,
-    modules::{
-        auth::service::AuthService, catalog::service::ProductService,
-        customers::service::CustomerService,
-    },
+    modules::{auth::service::AuthService, catalog::service::ProductService},
 };
 
 /// Trạng thái dùng chung của toàn bộ ứng dụng.
@@ -19,9 +18,6 @@ pub struct AppState {
     /// Service quản lý xác thực.
     /// Service for managing authentication.
     pub auth: AuthService,
-    /// Service quản lý customer.
-    /// Service for managing customer profiles.
-    pub customers: CustomerService,
     /// Service quản lý catalog sản phẩm.
     /// Service for managing the product catalog.
     pub products: ProductService,
@@ -32,14 +28,8 @@ impl AppState {
     /// Create application state from a database pool and authentication settings.
     pub fn new(db: MySqlPool, auth_settings: AuthSettings) -> Self {
         let auth = AuthService::new(db.clone(), auth_settings);
-        let customers = CustomerService::new(db.clone());
         let products = ProductService::new(db.clone());
 
-        Self {
-            db,
-            auth,
-            customers,
-            products,
-        }
+        Self { db, auth, products }
     }
 }

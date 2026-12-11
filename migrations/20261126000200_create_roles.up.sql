@@ -46,6 +46,7 @@ CREATE TABLE user_roles (
 INSERT INTO roles (role_key, name, description)
 VALUES
     ('admin', 'Administrator', 'Full administrative access'),
-    ('user', 'User', 'Standard authenticated user')
+    ('user', 'User', 'Standard authenticated user'),
+    ('customer', 'Customer', 'Registered webshop customer')
 ON DUPLICATE KEY UPDATE
     role_key = VALUES(role_key);

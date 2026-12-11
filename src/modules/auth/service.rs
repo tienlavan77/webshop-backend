@@ -216,8 +216,8 @@ impl AuthService {
         Ok(())
     }
 
-    /// Đăng ký tài khoản mới và tự động gán role user.
-    /// Register a new account and automatically assign the user role.
+    /// Đăng ký tài khoản mới và gán role customer nguyên tử.
+    /// Register an account and atomically assign the customer role.
     pub async fn register(&self, request: &RegisterRequest) -> Result<RegisterResponse, AppError> {
         let username = request.username.trim();
         let email = request.email.trim();
@@ -242,6 +242,20 @@ impl AuthService {
 
         if email.len() > 191 || !email.contains('@') {
             return Err(AppError::BadRequest("Invalid email address".to_string()));
+        }
+
+        if request
+            .full_name
+            .as_ref()
+            .is_some_and(|s| s.chars().count() > 255)
+            || request
+                .phone
+                .as_ref()
+                .is_some_and(|s| s.chars().count() > 40)
+        {
+            return Err(AppError::BadRequest(
+                "Profile field exceeds allowed length".into(),
+            ));
         }
 
         // Hash mật khẩu trước khi lưu vào database.
@@ -271,14 +285,19 @@ impl AuthService {
                 username,
                 email,
                 password_hash,
+                full_name,
+                phone,
+                account_status,
                 is_active
             )
-            VALUES (?, ?, ?, TRUE)
+            VALUES (?, ?, ?, ?, ?, 'active', TRUE)
             "#,
         )
         .bind(username)
         .bind(email)
         .bind(&password_hash)
+        .bind(request.full_name.as_deref())
+        .bind(request.phone.as_deref())
         .execute(&mut *transaction)
         .await
         .map_err(Self::map_database_error)?;
@@ -288,7 +307,7 @@ impl AuthService {
         // Tìm role mặc định dành cho tài khoản mới.
         // Find the default role for newly registered accounts.
         let role_id: u64 = sqlx::query_scalar("SELECT id FROM roles WHERE role_key = ?")
-            .bind("user")
+            .bind("customer")
             .fetch_one(&mut *transaction)
             .await
             .map_err(Self::map_database_error)?;

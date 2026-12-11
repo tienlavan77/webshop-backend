@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 pub struct Order {
     pub id: u64,
     pub order_number: String,
-    pub customer_id: Option<u64>,
+    pub user_id: Option<u64>,
     pub customer_email: String,
     pub currency_code: String,
     pub subtotal_amount: f64,

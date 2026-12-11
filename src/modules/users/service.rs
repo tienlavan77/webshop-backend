@@ -1,3 +1,5 @@
+//! User identity and registered customer profile service.
+//! Service identity và hồ sơ customer đã đăng ký.
 use sqlx::MySqlPool;
 
 use crate::{
@@ -111,6 +113,35 @@ impl UserService {
         }
 
         Ok(())
+    }
+
+    /// Validate and update the registered customer profile through AppError.
+    /// Kiểm tra và cập nhật hồ sơ customer qua AppError thống nhất.
+    pub async fn update_profile(
+        &self,
+        id: u64,
+        profile: &super::model::UserProfileFields,
+    ) -> Result<User, AppError> {
+        if profile
+            .full_name
+            .as_ref()
+            .is_some_and(|s| s.chars().count() > 255)
+            || profile
+                .phone
+                .as_ref()
+                .is_some_and(|s| s.chars().count() > 40)
+            || profile
+                .customer_code
+                .as_ref()
+                .is_some_and(|s| s.is_empty() || s.chars().count() > 64)
+        {
+            return Err(AppError::BadRequest("Invalid profile field length".into()));
+        }
+        self.find_by_id(id).await?;
+        UserRepository::update_profile(&self.pool, id, profile)
+            .await
+            .map_err(AppError::from)?;
+        self.find_by_id(id).await
     }
 
     /// Chuyển lỗi SQLx thành lỗi ứng dụng.

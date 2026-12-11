@@ -67,7 +67,7 @@ pub struct MetadataRequest {
 /// Yêu cầu tạo giỏ hàng.
 #[derive(Debug, Deserialize)]
 pub struct CartRequest {
-    pub customer_id: Option<u64>,
+    pub user_id: Option<u64>,
     pub session_key: Option<String>,
     pub currency_code: Option<String>,
 }
@@ -297,8 +297,8 @@ async fn create_cart(
     Json(req): Json<CartRequest>,
 ) -> Result<(StatusCode, Json<CreatedResponse>), AppError> {
     let result =
-        sqlx::query("INSERT INTO carts (customer_id,session_key,currency_code) VALUES (?,?,?)")
-            .bind(req.customer_id)
+        sqlx::query("INSERT INTO carts (user_id,session_key,currency_code) VALUES (?,?,?)")
+            .bind(req.user_id)
             .bind(req.session_key)
             .bind(req.currency_code.unwrap_or_else(|| "VND".into()))
             .execute(&state.db)
@@ -354,7 +354,7 @@ async fn checkout(
     }
     let mut tx = state.db.begin().await.map_err(db_error)?;
     let cart = sqlx::query(
-        "SELECT customer_id,currency_code FROM carts WHERE id=? AND status='active' FOR UPDATE",
+        "SELECT user_id,currency_code FROM carts WHERE id=? AND status='active' FOR UPDATE",
     )
     .bind(req.cart_id)
     .fetch_optional(&mut *tx)
@@ -366,9 +366,9 @@ async fn checkout(
             .unwrap_or_else(|_| "VND".into())
     });
     let order_number = format!("WS-{}", uuid::Uuid::new_v4());
-    let order = sqlx::query("INSERT INTO orders (order_number,customer_id,customer_email,currency_code,subtotal_amount,total_amount) VALUES (?,?,?, ?,0,0)")
+    let order = sqlx::query("INSERT INTO orders (order_number,user_id,customer_email,currency_code,subtotal_amount,total_amount) VALUES (?,?,?, ?,0,0)")
         .bind(&order_number)
-        .bind(cart.try_get::<Option<u64>, _>("customer_id").unwrap_or(None))
+        .bind(cart.try_get::<Option<u64>, _>("user_id").unwrap_or(None))
         .bind(&req.customer_email)
         .bind(currency)
         .execute(&mut *tx)

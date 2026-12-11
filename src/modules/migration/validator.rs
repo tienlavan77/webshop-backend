@@ -6,12 +6,41 @@ use super::source::WordPressSource;
 /// Validate that the source contains the tables required by a module.
 /// Xác nhận nguồn có đủ bảng cần thiết cho module.
 pub async fn validate_source(source: &WordPressSource, module: &str) -> Result<(), String> {
+    let schema = source
+        .schema()
+        .await
+        .map_err(|e| format!("source schema inspection failed: {e}"))?;
+    if matches!(module, "products" | "inventory") && !schema.woocommerce {
+        return Err("WooCommerce lookup tables are missing from the WordPress schema".into());
+    }
+    if module == "orders" && !schema.legacy_posts && !schema.hpos {
+        return Err("neither legacy order posts nor WooCommerce HPOS tables are present".into());
+    }
+    if matches!(module, "seo")
+        && !schema.rank_math
+        && !source
+            .table_exists("postmeta")
+            .await
+            .map_err(|e| e.to_string())?
+    {
+        return Err("Rank Math tables and WordPress postmeta are missing".into());
+    }
     let required: &[&str] = match module {
         "users" => &["users"],
         "cms" => &["users", "posts"],
         "taxonomy" => &["terms", "term_taxonomy", "term_relationships"],
         "media" => &["posts", "postmeta"],
-        "products" | "customers" | "orders" => &["posts", "postmeta"],
+        "attributes" => &[
+            "woocommerce_attribute_taxonomies",
+            "terms",
+            "term_taxonomy",
+            "termmeta",
+            "posts",
+            "postmeta",
+            "term_relationships",
+        ],
+        "products" | "variants" | "customers" | "orders" | "payments" | "shipping" | "refunds"
+        | "coupons" | "inventory" => &["posts", "postmeta"],
         "seo" => &["postmeta", "options"],
         other => return Err(format!("unsupported migration module: {other}")),
     };

@@ -40,16 +40,19 @@ pub enum CliCommand {
         /// Run a migration preflight for one module.
         #[arg(long)]
         module: String,
-        #[arg(long, default_value = "127.0.0.1")]
-        host: String,
-        #[arg(long, default_value_t = 3306)]
-        port: u16,
+        /// Commit the selected module after all safety checks pass.
         #[arg(long)]
-        database: String,
+        confirm: bool,
         #[arg(long)]
-        user: String,
-        #[arg(long, default_value = "wp_")]
-        prefix: String,
+        host: Option<String>,
+        #[arg(long)]
+        port: Option<u16>,
+        #[arg(long)]
+        database: Option<String>,
+        #[arg(long)]
+        user: Option<String>,
+        #[arg(long)]
+        prefix: Option<String>,
     },
 }
 
@@ -114,6 +117,25 @@ mod tests {
         .unwrap();
         assert!(matches!(cli.command, Some(CliCommand::Wp { .. })));
     }
+    /// Permit source credentials to come from dotenv without requiring CLI duplication.
+    /// Cho phép lấy cấu hình nguồn từ dotenv, không bắt nhập lặp qua CLI.
+    #[test]
+    fn wp_source_options_are_optional() {
+        let cli = Cli::try_parse_from(["webshop", "wp", "--module", "media"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(CliCommand::Wp {
+                host: None,
+                port: None,
+                database: None,
+                user: None,
+                prefix: None,
+                confirm: false,
+                ..
+            })
+        ));
+    }
+
     /// Reject removed legacy commands and options before connecting to a database.
     /// Từ chối lệnh và tùy chọn legacy trước khi kết nối database.
     #[test]
@@ -123,7 +145,6 @@ mod tests {
             "--map",
             "--role-map",
             "--source-users-table",
-            "--confirm",
             "--dry-run",
             "--batch-size",
             "--source-system",
@@ -144,6 +165,20 @@ mod tests {
                 "legacy flag accepted: {flag}"
             );
         }
+        assert!(
+            Cli::try_parse_from([
+                "webshop",
+                "wp",
+                "--module",
+                "users",
+                "--database",
+                "wp_db",
+                "--user",
+                "wp_user",
+                "--confirm"
+            ])
+            .is_ok()
+        );
         assert!(
             Cli::try_parse_from(["webshop", "wp", "--database", "wp_db", "--user", "wp_user"])
                 .is_err()

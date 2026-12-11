@@ -1,3 +1,5 @@
+//! Unified registered user and customer profile contracts.
+//! Hợp đồng user và hồ sơ customer hợp nhất.
 use serde::{Deserialize, Serialize};
 
 use crate::modules::users::model::User;
@@ -42,6 +44,8 @@ pub struct RegisterRequest {
     pub username: String,
     pub email: String,
     pub password: String,
+    pub full_name: Option<String>,
+    pub phone: Option<String>,
 }
 
 /// Dữ liệu trả về sau khi đăng ký tài khoản thành công.

@@ -37,6 +37,7 @@ pub async fn dispatch(command: CliCommand) {
         }
         CliCommand::Wp {
             module,
+            confirm,
             host,
             port,
             database,
@@ -44,7 +45,7 @@ pub async fn dispatch(command: CliCommand) {
             prefix,
         } => {
             if let Err(error) = crate::cli::commands::wordpress_migration::execute(
-                host, port, database, user, prefix, module,
+                host, port, database, user, prefix, module, confirm,
             )
             .await
             {

@@ -1,2 +1,0 @@
--- E-commerce table: shipping_methods.
-CREATE TABLE shipping_methods (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, name VARCHAR(255) NOT NULL, code VARCHAR(64) NOT NULL, price DECIMAL(19,4) NOT NULL DEFAULT 0, status VARCHAR(30) NOT NULL DEFAULT 'active', created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6), PRIMARY KEY(id), UNIQUE KEY uq_shipping_methods_code(code)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
