@@ -1,4 +1,4 @@
-# Cài binary Webshop trên VPS — v1.1.2
+# Cài binary Webshop trên VPS — v1.1.3
 
 Bộ cài dành cho Linux x86_64 GNU; không cần Rust/Cargo trên VPS. Kiểm tra yêu cầu
 glibc trong release manifest. Không dùng bộ cài v1.1.0 cho bản cài mới.
@@ -9,9 +9,9 @@ Chạy trong một thư mục trống trên VPS:
 
 ```bash
 curl --fail --location --output webshop-bootstrap \
-  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.2/webshop-bootstrap-v1.1.2-x86_64-unknown-linux-gnu
+  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.3/webshop-bootstrap-v1.1.3-x86_64-unknown-linux-gnu
 curl --fail --location --output SHA256SUMS \
-  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.2/SHA256SUMS
+  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.3/SHA256SUMS
 ```
 
 Kiểm tra SHA-256 bootstrap theo giá trị công bố trên trang Release trước khi cấp
@@ -22,9 +22,9 @@ nguồn tải rồi coi đó là bằng chứng tin cậy.
 Tên file cục bộ đã đổi thành `webshop-bootstrap`, nên dùng đúng dòng checksum:
 
 ```bash
-awk '$2 == "webshop-bootstrap-v1.1.2-x86_64-unknown-linux-gnu" {print $1 "  webshop-bootstrap"}' SHA256SUMS | sha256sum --check --strict
+awk '$2 == "webshop-bootstrap-v1.1.3-x86_64-unknown-linux-gnu" {print $1 "  webshop-bootstrap"}' SHA256SUMS | sha256sum --check --strict
 chmod +x webshop-bootstrap
-./webshop-bootstrap install --version 1.1.2 --check
+./webshop-bootstrap install --version 1.1.3 --check
 ```
 
 `--check` tải và kiểm tra manifest/chữ ký, archive, binary, glibc và version CLI;
@@ -35,11 +35,15 @@ khác đã xác minh.
 ## Cài binary và website
 
 MariaDB và systemd cần có sẵn; bootstrap không cài MariaDB hoặc reverse proxy.
-Thư mục cha của install_root phải thuộc root, không cho group/other ghi.
+Thư mục cài và thư mục cha được phép thuộc root hoặc user gọi sudo. Quyền
+775 được chấp nhận với group local riêng chỉ có user đó; không cho world ghi.
+Owner hiện có được giữ nguyên. User sở hữu đường dẫn được tin cậy quản lý binary.
+Nếu cài trong cây thư mục của user, chạy sudo từ chính user đó, không từ phiên
+root đăng nhập riêng. Không cần chown các thư mục cha về root.
 Ví dụ `/home/data` đã mount SSD và có quyền phù hợp:
 
 ```bash
-sudo ./webshop-bootstrap install --version 1.1.2 --install-root /home/data/webshop
+sudo ./webshop-bootstrap install --version 1.1.3 --install-root /home/data/webshop
 sudo webshop install --site shop-a --install-root /home/data/webshop
 ```
 
@@ -65,7 +69,7 @@ proxy và HTTPS không được tự tạo ở bước install.
 ## Tiếp tục khi gián đoạn
 
 ```bash
-sudo ./webshop-bootstrap install --version 1.1.2 --install-root /home/data/webshop --resume
+sudo ./webshop-bootstrap install --version 1.1.3 --install-root /home/data/webshop --resume
 sudo webshop install --site shop-a --install-root /home/data/webshop --resume
 ```
 
@@ -91,7 +95,7 @@ tra readiness từng site. Site chưa hoàn tất hoặc DB lỗi chặn update 
 Không ghi đè env/uploads; release đổi schema vẫn bị chặn cho đến khi có workflow
 backup/migrate/recovery. Rollback chỉ dành cho binary cùng schema.
 
-Khóa của v1.1.2 khác bộ release thử v1.1.0. Không tự xoay khóa của bản cài cũ;
+Khóa của v1.1.3 khác bộ release thử v1.1.0. Không tự xoay khóa của bản cài cũ;
 không dùng bootstrap ghi đè bản có site. Cần xác minh khóa và chuyển cấu hình
 quản trị có chủ đích nếu đã cài v1.1.0.
 
@@ -105,3 +109,18 @@ systemd/root trên VPS staging. Cần nghiệm thu bước đó trước website
 Không sửa database hoặc service hiện có để kiểm thử bộ cài.
 
 Tài liệu thiết kế: [docs/install-binary.md](docs/install-binary.md).
+
+## Đường cài thuộc user (v1.1.3)
+
+Ví dụ được hỗ trợ khi user `tienlavan` gọi sudo:
+
+```bash
+sudo ./webshop-bootstrap install --version 1.1.3 \
+  --install-root /home/data/sites/rustapps/shopbackend
+sudo webshop install --site shop-a \
+  --install-root /home/data/sites/rustapps/shopbackend
+```
+
+Group có nhiều thành viên có quyền ghi không được coi là group riêng. ACL và
+quyền traverse đến thư mục site phải phù hợp với service user; không tự mở quyền
+hoặc đổi ACL các thư mục cha. Backend vẫn chạy bằng user dịch vụ riêng.

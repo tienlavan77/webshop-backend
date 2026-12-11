@@ -350,3 +350,11 @@ Trước production cần kiểm thử:
 Việc viết tài liệu này không tạo database, chạy migrations, cài service hoặc
 thay đổi code installer/updater hiện có.
 
+
+## Bổ sung v1.1.3: đường cài thuộc người vận hành
+
+Bootstrap/install/update chấp nhận path thuộc root hoặc user gọi sudo, kể cả
+775 với group local riêng chỉ chứa user đó. Không tự chown/chmod cây thư mục cha.
+Không cho world ghi hoặc group chung ghi. User sở hữu path là người vận hành
+được tin cậy thay binary; backend dùng service user riêng. Dùng install.md mới
+nhất cho hướng dẫn, thay cho điều kiện root sở hữu toàn bộ path ở bản thiết kế cũ.

@@ -45,8 +45,8 @@ pub struct Site {
 }
 
 impl Deployment {
-    /// Validate and read the root-owned bootstrap configuration.
-    /// Kiểm tra và đọc cấu hình bootstrap thuộc root.
+    /// Validate and read bootstrap configuration owned by root or the invoking operator.
+    /// Kiểm tra và đọc cấu hình bootstrap thuộc root hoặc user vận hành.
     pub fn load(path: &Path) -> Result<Self, AppError> {
         runtime::trusted_path(path)?;
         let result: Self = toml::from_str(
@@ -173,8 +173,8 @@ pub fn validate_root(path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Create a root-controlled directory without following existing symlinks.
-/// Tạo thư mục root kiểm soát, không đi theo symlink đã có.
+/// Create a deployment directory without changing an existing owner or mode.
+/// Tạo thư mục triển khai, giữ nguyên owner/quyền thư mục đã có.
 pub fn directory(path: &Path, mode: u32) -> Result<(), AppError> {
     use std::os::unix::fs::PermissionsExt;
     if fs::symlink_metadata(path).is_ok() {
@@ -182,6 +182,7 @@ pub fn directory(path: &Path, mode: u32) -> Result<(), AppError> {
             return Err(invalid("Expected directory, symlinks are not accepted"));
         }
         runtime::trusted_path(path)?;
+        return Ok(());
     } else {
         let parent = path.parent().ok_or_else(|| invalid("Missing parent"))?;
         runtime::trusted_path(parent)?;

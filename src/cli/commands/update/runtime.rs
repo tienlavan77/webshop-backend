@@ -383,23 +383,96 @@ pub(crate) async fn readiness(config: &Config, version: &Version) -> Result<(), 
     ))
 }
 
-/// Reject paths writable by untrusted users before privileged activation.
-/// Chặn đường dẫn có thể bị user không tin cậy ghi trước khi kích hoạt đặc quyền.
+/// Identify the operator account, accepting sudo identity only in a root process.
+/// Xác định tài khoản vận hành; chỉ nhận danh tính sudo trong tiến trình root.
+fn operator_uid() -> Result<u32, AppError> {
+    use std::os::unix::fs::MetadataExt;
+    let current = fs::metadata("/proc/self")?.uid();
+    if current == 0 {
+        match std::env::var("SUDO_UID") {
+            Ok(value) => value
+                .parse()
+                .map_err(|_| invalid("Invalid SUDO_UID; invoke through sudo normally")),
+            Err(_) => Ok(0),
+        }
+    } else {
+        Ok(current)
+    }
+}
+
+/// Permit group writes only for a local private group containing the operator alone.
+/// Chỉ cho group ghi khi group local riêng chỉ chứa người vận hành.
+fn private_operator_group(gid: u32, uid: u32, passwd: &str, groups: &str) -> bool {
+    if uid == 0 {
+        return false;
+    }
+    let mut operator_name = None;
+    for line in passwd.lines() {
+        let fields: Vec<_> = line.split(':').collect();
+        if fields.len() < 4 {
+            continue;
+        }
+        let account_uid = fields[2].parse::<u32>().ok();
+        let account_gid = fields[3].parse::<u32>().ok();
+        if account_uid == Some(uid) {
+            operator_name = Some(fields[0]);
+        }
+        if account_gid == Some(gid) && account_uid != Some(uid) {
+            return false;
+        }
+    }
+    let Some(name) = operator_name else {
+        return false;
+    };
+    let matches: Vec<_> = groups
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<_> = line.split(':').collect();
+            (fields.len() == 4 && fields[2].parse::<u32>().ok() == Some(gid)).then_some(fields)
+        })
+        .collect();
+    matches.len() == 1
+        && matches[0][3]
+            .split(',')
+            .all(|member| member.is_empty() || member == name)
+}
+
+/// Check one path owner and write mask against root and the invoking operator.
+/// Kiểm tra owner/quyền ghi của đường dẫn theo root và user vận hành.
+fn trusted_owner_mode(owner: u32, mode: u32, operator: u32, private_group: bool) -> bool {
+    (owner == 0 || owner == operator)
+        && mode & 0o002 == 0
+        && (mode & 0o020 == 0 || (owner == operator && private_group))
+}
+
+/// Accept root/operator-owned paths; reject other owners and shared/world write access.
+/// Nhận đường dẫn root/user vận hành sở hữu; chặn owner khác và quyền ghi công cộng.
 pub(crate) fn trusted_path(path: &Path) -> Result<(), AppError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let operator = operator_uid()?;
+        let passwd = fs::read_to_string("/etc/passwd")?;
+        let groups = fs::read_to_string("/etc/group")?;
         let canonical = fs::canonicalize(path)?;
         for ancestor in canonical.ancestors() {
             let metadata = fs::metadata(ancestor)?;
-            if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
+            let private = metadata.uid() == operator
+                && metadata.mode() & 0o020 != 0
+                && private_operator_group(metadata.gid(), operator, &passwd, &groups);
+            if !trusted_owner_mode(metadata.uid(), metadata.mode(), operator, private) {
                 return Err(invalid(format!(
-                    "Root-owned paths without group/other write permission required: {}",
-                    ancestor.display()
+                    "Untrusted deployment path {} (owner UID {}, group GID {}, mode {:03o}); expected root or invoking user UID {}, no world write, group write only for that user's private local group. Run sudo as the directory owner; do not change unrelated parent directories.",
+                    ancestor.display(),
+                    metadata.uid(),
+                    metadata.gid(),
+                    metadata.mode() & 0o777,
+                    operator
                 )));
             }
         }
-        // Protect the symlink entry itself as well as its resolved target.
+        // Check the original symlink's parent as well as its resolved target.
+        // Kiểm tra cả parent symlink ban đầu và đích sau resolve.
         if let Some(parent) = path.parent() {
             let resolved = fs::canonicalize(parent)?;
             if resolved != canonical {
@@ -823,6 +896,36 @@ pub async fn execute(args: UpdateArgs) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Operator directories support private-group 775, never shared or world writable paths.
+    /// Thư mục operator hỗ trợ 775 với group riêng, không cho group chung/world ghi.
+    #[test]
+    fn operator_owned_paths_follow_private_group_policy() {
+        let passwd =
+            "root:x:0:0::/root:/bin/bash\ntienlavan:x:1000:1000::/home/tienlavan:/bin/bash\n";
+        let groups = "root:x:0:\ntienlavan:x:1000:\n";
+        assert!(private_operator_group(1000, 1000, passwd, groups));
+        assert!(trusted_owner_mode(0, 0o755, 1000, false));
+        assert!(trusted_owner_mode(1000, 0o755, 1000, false));
+        assert!(trusted_owner_mode(1000, 0o775, 1000, true));
+        assert!(!trusted_owner_mode(1000, 0o775, 1000, false));
+        assert!(!trusted_owner_mode(1000, 0o777, 1000, true));
+        assert!(!trusted_owner_mode(1001, 0o755, 1000, false));
+        assert!(!trusted_owner_mode(1000, 0o755, 0, false));
+        assert!(!private_operator_group(
+            1000,
+            1000,
+            &format!("{passwd}other:x:1001:1000::/:/bin/false\n"),
+            groups
+        ));
+        assert!(!private_operator_group(
+            1000,
+            1000,
+            passwd,
+            "tienlavan:x:1000:other\n"
+        ));
+        assert!(!private_operator_group(1000, 1000, passwd, ""));
+    }
 
     /// Metadata endpoints require JSON; only asset endpoints accept octet-stream.
     /// Metadata cần JSON; chỉ endpoint asset nhận octet-stream.
