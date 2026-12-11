@@ -14,7 +14,7 @@ use clap::Args;
 #[derive(Debug, Args)]
 pub struct UpdateArgs {
     /// Trusted bootstrap configuration. / Cấu hình bootstrap đáng tin cậy.
-    #[arg(long, default_value = "/etc/webshop/update.toml")]
+    #[arg(long, default_value = "update.toml")]
     pub config: PathBuf,
     /// Check signed metadata only. / Chỉ kiểm tra metadata đã ký.
     #[arg(long, conflicts_with_all = ["dry_run", "rollback"])]

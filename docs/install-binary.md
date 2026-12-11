@@ -366,3 +366,12 @@ cây thư mục group-write có nhiều thành viên, dùng `--allow-shared-grou
 ở bootstrap. Policy ghi GID vào file root-owned được bảo vệ; install/update
 đọc lại policy đó. Group members được tin cậy quản lý binary trong cây này.
 Không đổi owner/chmod thư mục cha. Hướng dẫn đầy đủ ở install.md.
+
+## Bổ sung v1.1.5: CLI và cấu hình updater local
+
+`./webshop` là symlink tới `current/bin/webshop`. `./update.toml` nằm cạnh
+`bootstrap.toml`; updater mặc định đọc file local này. Bootstrap không kiểm tra
+hoặc ghi `/usr/local/bin/webshop`, `/etc/webshop/update.toml`. Dùng lệnh
+`sudo ./webshop install --site shop-a` và `sudo ./webshop update` từ root bản cài.
+Đường hệ thống cũ giữ nguyên. Systemd unit vẫn ở /etc/systemd/system vì là dịch
+vụ hệ điều hành, còn executable/config/data đều thuộc root cài đã chọn.

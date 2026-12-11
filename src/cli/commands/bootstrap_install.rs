@@ -103,6 +103,12 @@ fn installation_root(path: &Path) -> Result<PathBuf, AppError> {
     }
 }
 
+/// Derive only installation-local management files, leaving system-wide installs alone.
+/// Chỉ tạo đường dẫn quản trị local, không đụng bản cài toàn hệ thống.
+fn management_paths(root: &Path) -> (PathBuf, PathBuf) {
+    (root.join("webshop"), root.join("update.toml"))
+}
+
 /// Download, verify, then install; reject live installations and preserve shared data.
 /// Tải/xác minh rồi cài; chặn bản cài đang hoạt động và giữ dữ liệu shared.
 pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
@@ -140,7 +146,7 @@ pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
     {
         return Err(invalid("Choose an exact stable version"));
     }
-    let cli_link = PathBuf::from("/usr/local/bin/webshop");
+    let (cli_link, update_path) = management_paths(&args.install_root);
     if !args.check {
         let parent = args
             .install_root
@@ -164,10 +170,10 @@ pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
         if fs::symlink_metadata(&cli_link).is_ok() {
             let meta = fs::symlink_metadata(&cli_link)?;
             if !meta.file_type().is_symlink()
-                || fs::read_link(&cli_link)? != args.install_root.join("current/bin/webshop")
+                || fs::read_link(&cli_link)? != PathBuf::from("current/bin/webshop")
             {
                 return Err(invalid(
-                    "Existing /usr/local/bin/webshop belongs to another installation",
+                    "Existing local webshop entry is not the expected current/bin/webshop symlink",
                 ));
             }
         }
@@ -299,21 +305,19 @@ pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
         ));
     }
     deployment::write(&config_path, encoded.as_bytes(), 0o644)?;
-    deployment::directory(Path::new("/etc/webshop"), 0o755)?;
-    let update_path = Path::new("/etc/webshop/update.toml");
-    if update_path.exists() && fs::read_to_string(update_path)? != encoded {
+    if update_path.exists() && fs::read_to_string(&update_path)? != encoded {
         return Err(invalid(
-            "Existing updater config belongs to another install",
+            "Existing local update.toml differs; refusing configuration overwrite",
         ));
     }
-    deployment::write(update_path, encoded.as_bytes(), 0o644)?;
+    deployment::write(&update_path, encoded.as_bytes(), 0o644)?;
     runtime::switch(&config, "current", &destination)?;
     if fs::symlink_metadata(&cli_link).is_err() {
-        std::os::unix::fs::symlink(args.install_root.join("current/bin/webshop"), &cli_link)?;
-        File::open("/usr/local/bin")?.sync_all()?;
+        std::os::unix::fs::symlink("current/bin/webshop", &cli_link)?;
+        File::open(&args.install_root)?.sync_all()?;
     }
     println!(
-        "Installed Webshop {}. Next: sudo webshop install --site shop-a --install-root {}",
+        "Installed Webshop {} at {}. From that directory run: sudo ./webshop install --site shop-a",
         manifest.version,
         args.install_root.display()
     );
@@ -323,6 +327,26 @@ pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Two local installations never share a CLI pointer or updater config.
+    /// Hai bản cài local không chia sẻ con trỏ CLI hoặc cấu hình updater.
+    #[test]
+    fn management_files_stay_in_each_install_root() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let (cli, config) = management_paths(first.path());
+        assert_eq!(cli, first.path().join("webshop"));
+        assert_eq!(config, first.path().join("update.toml"));
+        assert_ne!(
+            management_paths(first.path()),
+            management_paths(second.path())
+        );
+        std::os::unix::fs::symlink("current/bin/webshop", &cli).unwrap();
+        assert_eq!(
+            fs::read_link(cli).unwrap(),
+            PathBuf::from("current/bin/webshop")
+        );
+    }
+
     /// Dot means the exact working directory, never a fixed system root.
     /// Dấu chấm là đúng thư mục đang đứng, không phải đường dẫn hệ thống cố định.
     #[test]
