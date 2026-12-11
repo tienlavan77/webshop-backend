@@ -24,7 +24,7 @@ pub struct InstallArgs {
     pub site: String,
     #[arg(long, default_value = "/run/mysqld/mysqld.sock")]
     pub socket: PathBuf,
-    #[arg(long, default_value = "/home/data/webshop")]
+    #[arg(long, default_value = ".")]
     pub install_root: PathBuf,
     #[arg(long, conflicts_with = "resume")]
     pub check: bool,
@@ -139,7 +139,8 @@ fn phase(dir: &Path, site: &mut Site, value: &str) -> Result<(), AppError> {
 
 /// Install through explicit root socket, persisted secrets, resumable phases and readiness.
 /// Cài qua root socket, lưu secrets trước DDL, checkpoint tiếp tục và readiness.
-pub async fn execute(args: InstallArgs) -> Result<(), AppError> {
+pub async fn execute(mut args: InstallArgs) -> Result<(), AppError> {
+    args.install_root = fs::canonicalize(&args.install_root)?;
     deployment::require_root()?;
     deployment::validate_root(&args.install_root)?;
     deployment::validate_identifier(&args.site, 24, true)?;

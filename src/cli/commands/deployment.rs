@@ -22,6 +22,9 @@ use std::{
 pub struct Deployment {
     pub install_root: PathBuf,
     pub public_key: String,
+    /// Group explicitly trusted by the operator. / Group được operator chấp nhận rõ ràng.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_shared_group: Option<u32>,
 }
 
 /// Non-secret registry record; secrets remain in the site's env file.
@@ -48,12 +51,12 @@ impl Deployment {
     /// Validate and read bootstrap configuration owned by root or the invoking operator.
     /// Kiểm tra và đọc cấu hình bootstrap thuộc root hoặc user vận hành.
     pub fn load(path: &Path) -> Result<Self, AppError> {
-        runtime::trusted_path(path)?;
         let result: Self = toml::from_str(
             std::str::from_utf8(&runtime::read_bounded(path, 65536)?)
                 .map_err(|_| invalid("Invalid deployment encoding"))?,
         )
         .map_err(|_| invalid("Invalid deployment configuration"))?;
+        runtime::load_group_policy(path, result.accepted_shared_group)?;
         validate_root(&result.install_root)?;
         runtime::trusted_path(&result.install_root)?;
         minisign_verify::PublicKey::from_base64(&result.public_key)

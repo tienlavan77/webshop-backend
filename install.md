@@ -1,4 +1,4 @@
-# Cài binary Webshop trên VPS — v1.1.3
+# Cài binary Webshop trên VPS — v1.1.4
 
 Bộ cài dành cho Linux x86_64 GNU; không cần Rust/Cargo trên VPS. Kiểm tra yêu cầu
 glibc trong release manifest. Không dùng bộ cài v1.1.0 cho bản cài mới.
@@ -9,9 +9,9 @@ Chạy trong một thư mục trống trên VPS:
 
 ```bash
 curl --fail --location --output webshop-bootstrap \
-  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.3/webshop-bootstrap-v1.1.3-x86_64-unknown-linux-gnu
+  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.4/webshop-bootstrap-v1.1.4-x86_64-unknown-linux-gnu
 curl --fail --location --output SHA256SUMS \
-  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.3/SHA256SUMS
+  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.4/SHA256SUMS
 ```
 
 Kiểm tra SHA-256 bootstrap theo giá trị công bố trên trang Release trước khi cấp
@@ -22,9 +22,9 @@ nguồn tải rồi coi đó là bằng chứng tin cậy.
 Tên file cục bộ đã đổi thành `webshop-bootstrap`, nên dùng đúng dòng checksum:
 
 ```bash
-awk '$2 == "webshop-bootstrap-v1.1.3-x86_64-unknown-linux-gnu" {print $1 "  webshop-bootstrap"}' SHA256SUMS | sha256sum --check --strict
+awk '$2 == "webshop-bootstrap-v1.1.4-x86_64-unknown-linux-gnu" {print $1 "  webshop-bootstrap"}' SHA256SUMS | sha256sum --check --strict
 chmod +x webshop-bootstrap
-./webshop-bootstrap install --version 1.1.3 --check
+./webshop-bootstrap install --version 1.1.4 --check
 ```
 
 `--check` tải và kiểm tra manifest/chữ ký, archive, binary, glibc và version CLI;
@@ -43,7 +43,7 @@ root đăng nhập riêng. Không cần chown các thư mục cha về root.
 Ví dụ `/home/data` đã mount SSD và có quyền phù hợp:
 
 ```bash
-sudo ./webshop-bootstrap install --version 1.1.3 --install-root /home/data/webshop
+sudo ./webshop-bootstrap install --version 1.1.4 --install-root /home/data/webshop
 sudo webshop install --site shop-a --install-root /home/data/webshop
 ```
 
@@ -69,7 +69,7 @@ proxy và HTTPS không được tự tạo ở bước install.
 ## Tiếp tục khi gián đoạn
 
 ```bash
-sudo ./webshop-bootstrap install --version 1.1.3 --install-root /home/data/webshop --resume
+sudo ./webshop-bootstrap install --version 1.1.4 --install-root /home/data/webshop --resume
 sudo webshop install --site shop-a --install-root /home/data/webshop --resume
 ```
 
@@ -95,7 +95,7 @@ tra readiness từng site. Site chưa hoàn tất hoặc DB lỗi chặn update 
 Không ghi đè env/uploads; release đổi schema vẫn bị chặn cho đến khi có workflow
 backup/migrate/recovery. Rollback chỉ dành cho binary cùng schema.
 
-Khóa của v1.1.3 khác bộ release thử v1.1.0. Không tự xoay khóa của bản cài cũ;
+Khóa của v1.1.4 khác bộ release thử v1.1.0. Không tự xoay khóa của bản cài cũ;
 không dùng bootstrap ghi đè bản có site. Cần xác minh khóa và chuyển cấu hình
 quản trị có chủ đích nếu đã cài v1.1.0.
 
@@ -110,12 +110,12 @@ Không sửa database hoặc service hiện có để kiểm thử bộ cài.
 
 Tài liệu thiết kế: [docs/install-binary.md](docs/install-binary.md).
 
-## Đường cài thuộc user (v1.1.3)
+## Đường cài thuộc user (v1.1.4)
 
 Ví dụ được hỗ trợ khi user `tienlavan` gọi sudo:
 
 ```bash
-sudo ./webshop-bootstrap install --version 1.1.3 \
+sudo ./webshop-bootstrap install --version 1.1.4 \
   --install-root /home/data/sites/rustapps/shopbackend
 sudo webshop install --site shop-a \
   --install-root /home/data/sites/rustapps/shopbackend
@@ -124,3 +124,33 @@ sudo webshop install --site shop-a \
 Group có nhiều thành viên có quyền ghi không được coi là group riêng. ACL và
 quyền traverse đến thư mục site phải phù hợp với service user; không tự mở quyền
 hoặc đổi ACL các thư mục cha. Backend vẫn chạy bằng user dịch vụ riêng.
+
+## Cài ngay thư mục đang đứng, group dùng chung (v1.1.4)
+
+Đứng tại thư mục muốn chứa backend, ví dụ:
+
+```bash
+cd /home/data/sites/rustapps/shopbackend
+sudo ./webshop-bootstrap install --version 1.1.4 --allow-shared-group
+sudo webshop install --site shop-a
+```
+
+Không truyền `--install-root`: bootstrap và install mặc định dùng chính thư mục
+hiện tại (không tạo thêm thư mục webshop con). Binary bootstrap có thể nằm ở
+đường dẫn khác, ví dụ `sudo /tmp/webshop-bootstrap install --allow-shared-group`;
+thư mục đích vẫn là cwd. Chỉ dùng `--install-root` khi muốn chọn nơi khác.
+
+`--allow-shared-group` chấp nhận GID của thư mục cài (hoặc parent nếu thư mục
+chưa tồn tại). Mọi thành viên group đó được tin cậy có thể thay deployment binary
+qua thư mục cha có quyền ghi. Không đổi owner/quyền của cây thư mục hiện có.
+Vẫn chặn world-write và group khác chưa được chấp thuận. Nếu cây có nhiều group
+có quyền ghi khác nhau, CLI dừng để người vận hành xác định policy.
+
+Bootstrap lưu `accepted_shared_group` vào `bootstrap.toml` và
+`/etc/webshop/update.toml`. Chỉ file policy regular thuộc root, không cho group
+hoặc other ghi mới có quyền bật ngoại lệ đã lưu. Install/update dùng lại policy.
+Backend vẫn chạy service user riêng. Chỉ sửa policy khi hiểu ranh giới quyền của
+toàn bộ thành viên group; không tự chấp nhận nhóm khác qua dữ liệu env.
+
+Bộ cài không thêm/chỉnh ACL ở thư mục cha; service user vẫn cần quyền traverse.
+Lỗi schema migration trước đó là vấn đề riêng, chưa được sửa trong bản quyền path.

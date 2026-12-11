@@ -358,3 +358,11 @@ Bootstrap/install/update chấp nhận path thuộc root hoặc user gọi sudo,
 Không cho world ghi hoặc group chung ghi. User sở hữu path là người vận hành
 được tin cậy thay binary; backend dùng service user riêng. Dùng install.md mới
 nhất cho hướng dẫn, thay cho điều kiện root sở hữu toàn bộ path ở bản thiết kế cũ.
+
+## Bổ sung v1.1.4: cwd và group dùng chung
+
+Bỏ `--install-root` thì bootstrap/install cài ngay cwd. Khi người vận hành dùng
+cây thư mục group-write có nhiều thành viên, dùng `--allow-shared-group` một lần
+ở bootstrap. Policy ghi GID vào file root-owned được bảo vệ; install/update
+đọc lại policy đó. Group members được tin cậy quản lý binary trong cây này.
+Không đổi owner/chmod thư mục cha. Hướng dẫn đầy đủ ở install.md.

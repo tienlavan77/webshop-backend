@@ -22,7 +22,7 @@ use std::{
 /// Tùy chọn bootstrap; khóa tin cậy được pin trước khi tải metadata.
 #[derive(Debug, Args)]
 pub struct BootstrapArgs {
-    #[arg(long, default_value = "/home/data/webshop")]
+    #[arg(long, default_value = ".")]
     pub install_root: PathBuf,
     #[arg(long)]
     pub version: Option<semver::Version>,
@@ -35,6 +35,10 @@ pub struct BootstrapArgs {
     /// Reuse a verified release after an interrupted bootstrap. / Dùng lại release đã xác minh sau gián đoạn.
     #[arg(long)]
     pub resume: bool,
+    /// Trust the invoking user's shared writable group (including all members).
+    /// Tin cậy group có quyền ghi dùng chung của user gọi sudo (gồm mọi thành viên).
+    #[arg(long)]
+    pub allow_shared_group: bool,
 }
 
 #[derive(Deserialize)]
@@ -84,10 +88,46 @@ async fn probe(path: &Path, version: &semver::Version) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Resolve the default dot or relative target against the current working directory.
+/// Resolve dấu chấm mặc định hoặc đường dẫn tương đối theo thư mục đang đứng.
+fn installation_root(path: &Path) -> Result<PathBuf, AppError> {
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    if absolute.exists() {
+        Ok(fs::canonicalize(absolute)?)
+    } else {
+        Ok(absolute)
+    }
+}
+
 /// Download, verify, then install; reject live installations and preserve shared data.
 /// Tải/xác minh rồi cài; chặn bản cài đang hoạt động và giữ dữ liệu shared.
-pub async fn execute(args: BootstrapArgs) -> Result<(), AppError> {
+pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
+    args.install_root = installation_root(&args.install_root)?;
     deployment::validate_root(&args.install_root)?;
+    let accepted_shared_group = if args.allow_shared_group {
+        use std::os::unix::fs::MetadataExt;
+        let parent = args
+            .install_root
+            .parent()
+            .ok_or_else(|| invalid("Missing install parent"))?;
+        let directory = if args.install_root.exists() {
+            args.install_root.as_path()
+        } else {
+            parent
+        };
+        let gid = fs::metadata(directory)?.gid();
+        eprintln!(
+            "Explicitly trusting writable group GID {gid}: its members can replace deployment binaries via writable parents."
+        );
+        Some(gid)
+    } else {
+        None
+    };
+    runtime::accept_shared_group(accepted_shared_group);
     minisign_verify::PublicKey::from_base64(&args.public_key)
         .map_err(|_| invalid("Invalid trusted public key"))?;
     if !args.check {
@@ -248,6 +288,7 @@ pub async fn execute(args: BootstrapArgs) -> Result<(), AppError> {
     let deploy = Deployment {
         install_root: args.install_root.clone(),
         public_key: args.public_key,
+        accepted_shared_group,
     };
     let encoded = toml::to_string_pretty(&deploy)
         .map_err(|_| invalid("Cannot encode bootstrap configuration"))?;
@@ -277,4 +318,48 @@ pub async fn execute(args: BootstrapArgs) -> Result<(), AppError> {
         args.install_root.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Dot means the exact working directory, never a fixed system root.
+    /// Dấu chấm là đúng thư mục đang đứng, không phải đường dẫn hệ thống cố định.
+    #[test]
+    fn default_root_is_current_directory() {
+        assert_eq!(
+            installation_root(Path::new(".")).unwrap(),
+            fs::canonicalize(std::env::current_dir().unwrap()).unwrap()
+        );
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+    use clap::Parser;
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: BootstrapArgs,
+    }
+    /// No root argument means cwd; shared-group approval is explicit and persisted.
+    /// Không truyền root nghĩa là cwd; group dùng chung phải chấp thuận rõ và lưu lại.
+    #[test]
+    fn cwd_default_and_group_policy_roundtrip() {
+        let cli = Cli::try_parse_from(["bootstrap", "--allow-shared-group"]).unwrap();
+        assert_eq!(cli.args.install_root, PathBuf::from("."));
+        assert!(cli.args.allow_shared_group);
+        let config = Deployment {
+            install_root: PathBuf::from("/home/data/sites/rustapps/shopbackend"),
+            public_key: "test".into(),
+            accepted_shared_group: Some(1000),
+        };
+        let encoded = toml::to_string(&config).unwrap();
+        let decoded: Deployment = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded.accepted_shared_group, Some(1000));
+        let legacy: Deployment =
+            toml::from_str("install_root='/home/data/webshop'\npublic_key='test'").unwrap();
+        assert_eq!(legacy.accepted_shared_group, None);
+    }
 }

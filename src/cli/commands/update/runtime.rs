@@ -383,6 +383,35 @@ pub(crate) async fn readiness(config: &Config, version: &Version) -> Result<(), 
     ))
 }
 
+// Enabled only from an explicit bootstrap flag or a protected installation policy.
+// Chỉ bật qua flag bootstrap tường minh hoặc policy cài đặt được bảo vệ.
+static ACCEPTED_SHARED_GROUP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Set the explicitly accepted group; zero storage means no exception.
+/// Đặt group được chấp nhận rõ ràng; giá trị lưu zero nghĩa là không ngoại lệ.
+pub(crate) fn accept_shared_group(group: Option<u32>) {
+    ACCEPTED_SHARED_GROUP.store(
+        group.map(|g| u64::from(g) + 1).unwrap_or(0),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+}
+
+/// Validate a protected policy file before enabling its saved group exception.
+/// Kiểm tra file policy được bảo vệ trước khi bật ngoại lệ group đã lưu.
+pub(crate) fn load_group_policy(path: &Path, group: Option<u32>) -> Result<(), AppError> {
+    use std::os::unix::fs::MetadataExt;
+    if group.is_some() {
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_file() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
+            return Err(invalid(
+                "Saved shared-group policy must be a root-owned regular file without group/other write access",
+            ));
+        }
+    }
+    accept_shared_group(group);
+    trusted_path(path)
+}
+
 /// Identify the operator account, accepting sudo identity only in a root process.
 /// Xác định tài khoản vận hành; chỉ nhận danh tính sudo trong tiến trình root.
 fn operator_uid() -> Result<u32, AppError> {
@@ -445,6 +474,12 @@ fn trusted_owner_mode(owner: u32, mode: u32, operator: u32, private_group: bool)
         && (mode & 0o020 == 0 || (owner == operator && private_group))
 }
 
+/// Decide whether an explicit shared-group approval matches the directory GID.
+/// Xác định chấp thuận group dùng chung có khớp GID thư mục không.
+fn approved_group(gid: u32, accepted: u64) -> bool {
+    accepted == u64::from(gid) + 1
+}
+
 /// Accept root/operator-owned paths; reject other owners and shared/world write access.
 /// Nhận đường dẫn root/user vận hành sở hữu; chặn owner khác và quyền ghi công cộng.
 pub(crate) fn trusted_path(path: &Path) -> Result<(), AppError> {
@@ -459,10 +494,14 @@ pub(crate) fn trusted_path(path: &Path) -> Result<(), AppError> {
             let metadata = fs::metadata(ancestor)?;
             let private = metadata.uid() == operator
                 && metadata.mode() & 0o020 != 0
-                && private_operator_group(metadata.gid(), operator, &passwd, &groups);
+                && (private_operator_group(metadata.gid(), operator, &passwd, &groups)
+                    || approved_group(
+                        metadata.gid(),
+                        ACCEPTED_SHARED_GROUP.load(std::sync::atomic::Ordering::SeqCst),
+                    ));
             if !trusted_owner_mode(metadata.uid(), metadata.mode(), operator, private) {
                 return Err(invalid(format!(
-                    "Untrusted deployment path {} (owner UID {}, group GID {}, mode {:03o}); expected root or invoking user UID {}, no world write, group write only for that user's private local group. Run sudo as the directory owner; do not change unrelated parent directories.",
+                    "Untrusted deployment path {} (owner UID {}, group GID {}, mode {:03o}); expected root or invoking user UID {}, no world write, group write only for a private or explicitly accepted group. Run sudo as the directory owner; do not change unrelated parent directories.",
                     ancestor.display(),
                     metadata.uid(),
                     metadata.gid(),
@@ -617,7 +656,7 @@ pub async fn execute(args: UpdateArgs) -> Result<(), AppError> {
         .to_owned();
     let fleet = toml::from_str::<crate::cli::commands::deployment::Deployment>(&config_text).ok();
     let policies: Vec<Config> = if let Some(deployment) = &fleet {
-        trusted_path(&args.config)?;
+        load_group_policy(&args.config, deployment.accepted_shared_group)?;
         deployment
             .sites()?
             .iter()
@@ -901,6 +940,9 @@ mod tests {
     /// Thư mục operator hỗ trợ 775 với group riêng, không cho group chung/world ghi.
     #[test]
     fn operator_owned_paths_follow_private_group_policy() {
+        assert!(approved_group(1000, 1001));
+        assert!(!approved_group(1000, 0));
+        assert!(!approved_group(1001, 1001));
         let passwd =
             "root:x:0:0::/root:/bin/bash\ntienlavan:x:1000:1000::/home/tienlavan:/bin/bash\n";
         let groups = "root:x:0:\ntienlavan:x:1000:\n";
