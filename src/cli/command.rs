@@ -27,11 +27,17 @@ pub enum CliCommand {
         force: bool,
     },
 
+    /// Install one website and its isolated database. / Cài một website với database riêng.
+    Install(crate::cli::commands::install::InstallArgs),
+
     /// Display application and database status.
     Status,
 
     /// Display application version.
     Version,
+
+    /// Update a signed VPS release. / Cập nhật bản phát hành đã ký trên VPS.
+    Update(crate::cli::commands::update::UpdateArgs),
 
     /// Run the WordPress migration commands.
     /// Chạy các lệnh migration dữ liệu WordPress.
@@ -64,6 +70,58 @@ pub fn parse() -> Cli {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Parse update modes and reject ambiguous update actions.
+    /// Phân tích chế độ update và chặn thao tác cập nhật mâu thuẫn.
+    #[test]
+    fn parse_update_modes() {
+        for flags in [
+            vec![],
+            vec!["--check"],
+            vec!["--dry-run"],
+            vec!["--rollback"],
+            vec!["--version", "1.2.0"],
+        ] {
+            let mut args = vec!["webshop", "update"];
+            args.extend(flags);
+            assert!(matches!(
+                Cli::try_parse_from(args).unwrap().command,
+                Some(CliCommand::Update(_))
+            ));
+        }
+        for flags in [
+            ["--check", "--dry-run"],
+            ["--check", "--rollback"],
+            ["--dry-run", "--rollback"],
+        ] {
+            assert!(Cli::try_parse_from(["webshop", "update", flags[0], flags[1]]).is_err());
+        }
+        assert!(
+            Cli::try_parse_from(["webshop", "update", "--rollback", "--version", "1.2.0"]).is_err()
+        );
+    }
+
+    /// Parse the first-site installer without accepting credentials in argv.
+    /// Kiểm tra installer site đầu tiên và không nhận credential qua argv.
+    #[test]
+    fn parse_install_command() {
+        let cli =
+            Cli::try_parse_from(["webshop", "install", "--site", "shop-a", "--check"]).unwrap();
+        assert!(
+            matches!(cli.command, Some(CliCommand::Install(args)) if args.site == "shop-a" && args.check)
+        );
+        assert!(
+            Cli::try_parse_from([
+                "webshop",
+                "install",
+                "--site",
+                "shop-a",
+                "--db-password",
+                "secret"
+            ])
+            .is_err()
+        );
+    }
 
     #[test]
     fn parse_without_command() {

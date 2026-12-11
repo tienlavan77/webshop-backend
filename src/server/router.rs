@@ -1,5 +1,5 @@
-// HTTP router configuration
-// Cấu hình các HTTP route của ứng dụng.
+//! HTTP routes gated by the installed database profile.
+//! Route HTTP giới hạn theo profile database đã cài.
 
 use axum::{Router, http::StatusCode, middleware, routing::get};
 
@@ -13,17 +13,31 @@ use crate::{
 /// Tạo HTTP router và gắn application state.
 /// Create the HTTP router and attach shared application state.
 pub fn create_router(state: AppState) -> Router {
-    Router::<AppState>::new()
-        // Health endpoint.
-        // Endpoint kiểm tra trạng thái ứng dụng.
+    create_router_for_profile(
+        state,
+        crate::infrastructure::database::profile::SiteProfile::Shop,
+    )
+}
+
+/// Mount commerce only for sites with its schema installed.
+/// Chỉ gắn commerce cho site đã cài schema tương ứng.
+pub fn create_router_for_profile(
+    state: AppState,
+    profile: crate::infrastructure::database::profile::SiteProfile,
+) -> Router {
+    let mut router = Router::<AppState>::new()
         .merge(health::routes())
         .merge(auth::routes())
-        .merge(catalog::routes(state.clone()))
-        .merge(commerce::routes(state.clone()))
-        .merge(inventory::routes(state.clone()))
-        .merge(variants::routes(state.clone()))
-        .merge(platform::routes(state.clone()))
-        .merge(create_admin_router(state.clone()))
+        .merge(create_admin_router(state.clone()));
+    if profile == crate::infrastructure::database::profile::SiteProfile::Shop {
+        router = router
+            .merge(catalog::routes(state.clone()))
+            .merge(commerce::routes(state.clone()))
+            .merge(inventory::routes(state.clone()))
+            .merge(variants::routes(state.clone()))
+            .merge(platform::routes(state.clone()));
+    }
+    router
         // Apply request ID middleware.
         // Áp dụng middleware quản lý Request ID.
         .layer(middleware::from_fn(request_id_middleware))

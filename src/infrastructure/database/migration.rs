@@ -11,7 +11,12 @@ use sqlx::{
 /// Apply current migrations while retaining validation of retired migration history.
 /// Chỉ nạp migration lưu trữ nếu database đã áp dụng; không bỏ qua checksum hay lịch sử lạ.
 pub async fn run_migrations(pool: &MySqlPool) -> Result<(), MigrateError> {
-    let mut migrator = sqlx::migrate!("./migrations");
+    let profile = super::profile::installed_profile(pool)
+        .await
+        .map_err(|error| {
+            MigrateError::Source(Box::new(std::io::Error::other(format!("{error:?}"))))
+        })?;
+    let mut migrator = super::profile::migrator(profile);
     let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '_sqlx_migrations'")
         .fetch_one(pool).await?;
     if exists != 0 {

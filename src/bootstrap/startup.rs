@@ -1,3 +1,6 @@
+//! Server startup and graceful shutdown for the installed site profile.
+//! Khởi động server và dừng an toàn theo profile site đã cài.
+
 use tokio::{
     net::TcpListener,
     sync::oneshot,
@@ -9,7 +12,7 @@ use crate::{
     app_state::AppState,
     config::Settings,
     infrastructure::database::{create_pool, health::check_database},
-    server::router::create_router,
+    server::router::create_router_for_profile,
 };
 
 /// Khởi tạo cấu hình, logging, database và application state.
@@ -55,7 +58,10 @@ pub async fn run_server(
     let database_pool = app_state.db.clone();
 
     // Create HTTP router.
-    let app = create_router(app_state);
+    let profile = crate::infrastructure::database::profile::installed_profile(&database_pool)
+        .await
+        .map_err(|_| std::io::Error::other("Invalid site profile"))?;
+    let app = create_router_for_profile(app_state, profile);
 
     // Initialize TCP listener.
     let address = format!("{}:{}", settings.host, settings.port);

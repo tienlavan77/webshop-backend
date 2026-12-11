@@ -7,6 +7,18 @@ use crate::cli::command::CliCommand;
 /// Phân phối command CLI tới handler tương ứng.
 pub async fn dispatch(command: CliCommand) {
     match command {
+        CliCommand::Install(args) => {
+            if let Err(error) = crate::cli::commands::install::execute(args).await {
+                eprintln!("Install failed: {error:?}");
+                std::process::exit(1);
+            }
+        }
+        CliCommand::Update(args) => {
+            if let Err(error) = crate::cli::commands::update::execute(args).await {
+                eprintln!("Update failed: {error:?}");
+                std::process::exit(1);
+            }
+        }
         CliCommand::Server => {
             println!("Server command is not implemented yet.");
         }

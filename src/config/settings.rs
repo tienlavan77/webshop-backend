@@ -1,3 +1,6 @@
+//! Validated settings with an explicit production file boundary.
+//! Cấu hình đã kiểm tra với ranh giới file production tường minh.
+
 use std::{env, fmt};
 
 use crate::config::Environment;
@@ -63,6 +66,24 @@ impl Settings {
     /// Đọc cấu hình từ biến môi trường và file .env.
     /// Load configuration from environment variables and the .env file.
     pub fn from_env() -> Result<Self, SettingsError> {
+        if let Some(path) = env::var_os("WEBSHOP_ENV_FILE") {
+            if !std::path::Path::new(&path).is_absolute() {
+                return Err(SettingsError::new(
+                    "WEBSHOP_ENV_FILE must be absolute".into(),
+                ));
+            }
+            let entries = dotenvy::from_path_iter(path)
+                .map_err(|_| SettingsError::new("Cannot read explicit production config".into()))?;
+            let mut values = std::collections::BTreeMap::new();
+            for item in entries {
+                let (key, value) = item
+                    .map_err(|_| SettingsError::new("Invalid explicit production config".into()))?;
+                if values.insert(key, value).is_some() {
+                    return Err(SettingsError::new("Duplicate production config key".into()));
+                }
+            }
+            return Self::from_values(&values);
+        }
         // Prefer a .env in the current directory. Installed CLI commands may
         // run from another project directory, so fall back to the user's
         // Webshop config directory when required settings are absent.
@@ -77,13 +98,23 @@ impl Settings {
             }
         }
 
-        let environment_value = env::var("APP_ENV").unwrap_or_else(|_| "development".to_string());
+        let values = env::vars().collect();
+        Self::from_values(&values)
+    }
+
+    /// Parse isolated config without mutating process environment.
+    /// Đọc cấu hình độc lập, không thay đổi environment tiến trình.
+    pub fn from_values(
+        values: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Self, SettingsError> {
+        let value = |key: &str| values.get(key).cloned().ok_or(());
+        let environment_value = value("APP_ENV").unwrap_or_else(|_| "development".to_string());
 
         let environment = Environment::parse(&environment_value).map_err(SettingsError::new)?;
 
-        let host = env::var("APP_HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
+        let host = value("APP_HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
 
-        let port = env::var("APP_PORT")
+        let port = value("APP_PORT")
             .unwrap_or_else(|_| "3300".to_string())
             .parse::<u16>()
             .map_err(|_| SettingsError::new("APP_PORT must be a valid port number.".to_string()))?;
@@ -94,19 +125,19 @@ impl Settings {
             Environment::Test => "warn",
         };
 
-        let log_level = env::var("LOG_LEVEL").unwrap_or_else(|_| default_log_level.to_string());
+        let log_level = value("LOG_LEVEL").unwrap_or_else(|_| default_log_level.to_string());
 
-        let database_url = env::var("DATABASE_URL")
+        let database_url = value("DATABASE_URL")
             .map_err(|_| SettingsError::new("DATABASE_URL is required.".to_string()))?;
 
-        let max_connections = env::var("DB_MAX_CONNECTIONS")
+        let max_connections = value("DB_MAX_CONNECTIONS")
             .unwrap_or_else(|_| "10".to_string())
             .parse::<u32>()
             .map_err(|_| {
                 SettingsError::new("DB_MAX_CONNECTIONS must be a positive integer.".to_string())
             })?;
 
-        let acquire_timeout_secs = env::var("DB_ACQUIRE_TIMEOUT_SECS")
+        let acquire_timeout_secs = value("DB_ACQUIRE_TIMEOUT_SECS")
             .unwrap_or_else(|_| "5".to_string())
             .parse::<u64>()
             .map_err(|_| {
@@ -117,15 +148,14 @@ impl Settings {
 
         // Load JWT configuration.
         // Đọc cấu hình xác thực JWT.
-        let jwt_secret = env::var("AUTH_JWT_SECRET")
+        let jwt_secret = value("AUTH_JWT_SECRET")
             .map_err(|_| SettingsError::new("AUTH_JWT_SECRET is required.".to_string()))?;
 
-        let jwt_issuer = env::var("AUTH_JWT_ISSUER").unwrap_or_else(|_| "Webshop".to_string());
+        let jwt_issuer = value("AUTH_JWT_ISSUER").unwrap_or_else(|_| "Webshop".to_string());
 
-        let jwt_audience =
-            env::var("AUTH_JWT_AUDIENCE").unwrap_or_else(|_| "Webshop API".to_string());
+        let jwt_audience = value("AUTH_JWT_AUDIENCE").unwrap_or_else(|_| "Webshop API".to_string());
 
-        let access_token_ttl_secs = env::var("AUTH_ACCESS_TOKEN_TTL_SECS")
+        let access_token_ttl_secs = value("AUTH_ACCESS_TOKEN_TTL_SECS")
             .unwrap_or_else(|_| "900".to_string())
             .parse::<u64>()
             .map_err(|_| {
@@ -135,7 +165,7 @@ impl Settings {
             })?;
         // Load Refresh Token lifetime.
         // Đọc thời hạn sử dụng của Refresh Token.
-        let refresh_token_ttl_secs = env::var("AUTH_REFRESH_TOKEN_TTL_SECS")
+        let refresh_token_ttl_secs = value("AUTH_REFRESH_TOKEN_TTL_SECS")
             .unwrap_or_else(|_| "604800".to_string())
             .parse::<u64>()
             .map_err(|_| {

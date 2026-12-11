@@ -16,9 +16,14 @@ path = "src/lib.rs"
 name = "webshop-server"
 path = "src/main.rs"
 
+
 [[bin]]
 name = "webshop"
 path = "src/bin/webshop.rs"
+
+[[bin]]
+name = "webshop-bootstrap"
+path = "src/bin/webshop-bootstrap.rs"
 
 [dependencies]
 axum = "0.8.9"
@@ -46,6 +51,16 @@ chrono-tz = "0.10"
 url = "2"
 rpassword = "7"
 scraper = { version = "0.24", default-features = false }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+minisign-verify = "0.3.2"
+semver = { version = "1", features = ["serde"] }
+toml = "0.8"
+tar = "0.4"
+flate2 = "1"
+fs2 = "0.4"
+tempfile = "3"
+percent-encoding = "2"
 
 [dev-dependencies]
+minisign = "0.7.9"
 tower = { version = "0.5", features = ["util"] }

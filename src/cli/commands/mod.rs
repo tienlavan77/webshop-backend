@@ -1,5 +1,11 @@
+//! CLI adapters for application and operational commands.
+//! Adapter CLI cho lệnh ứng dụng và vận hành.
+
+pub mod deployment;
+pub mod install;
 pub mod install_bin;
 pub mod migrate;
 pub mod status;
+pub mod update;
 pub mod version;
 pub mod wordpress_migration;

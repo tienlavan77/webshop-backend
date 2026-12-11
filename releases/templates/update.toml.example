@@ -1,0 +1,7 @@
+# Trusted single-site update policy. Pin a public key through a trusted channel.
+# Chính sách cập nhật một site. Pin public key qua kênh tin cậy.
+install_root = "/home/data/webshop"
+env_file = "/home/data/webshop/shared/webshop.env"
+public_key = "REPLACE_WITH_VERIFIED_MINISIGN_BASE64_PUBLIC_KEY"
+services = ["webshop.service"]
+readiness_url = "http://127.0.0.1:3300/api/health/ready"
