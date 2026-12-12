@@ -340,9 +340,14 @@ pub async fn execute(mut args: InstallArgs) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Idempotently prepare a matching site user, uploads and root-owned unit.
+/// Prepare operator-owned site files, service-group access and a root-owned systemd unit.
 /// Tạo lặp an toàn site user, uploads và unit thuộc root.
 async fn setup_service(root: &Path, dir: &Path, site: &Site) -> Result<(), AppError> {
+    use std::os::unix::fs::MetadataExt;
+    let operator = fs::metadata(root)?.uid();
+    for path in [dir.to_owned(), dir.join("site.toml")] {
+        deployment::inherit_owner(&path, root)?;
+    }
     let user = format!("webshop-{}", site.slug);
     let result = tokio::process::Command::new("/usr/bin/getent")
         .args(["passwd", &user])
@@ -377,6 +382,7 @@ async fn setup_service(root: &Path, dir: &Path, site: &Site) -> Result<(), AppEr
         .await?;
     }
     deployment::directory(&dir.join("backups"), 0o700)?;
+    deployment::inherit_owner(&dir.join("backups"), root)?;
     let uploads = dir.join("uploads");
     if !uploads.exists() {
         deployment::directory(&uploads, 0o750)?;
@@ -387,7 +393,7 @@ async fn setup_service(root: &Path, dir: &Path, site: &Site) -> Result<(), AppEr
     deployment::command(
         "/usr/bin/chown",
         &[
-            &format!("root:{user}"),
+            &format!("{operator}:{user}"),
             dir.join("webshop.env")
                 .to_str()
                 .ok_or_else(|| invalid("Invalid path"))?,
@@ -407,7 +413,15 @@ async fn setup_service(root: &Path, dir: &Path, site: &Site) -> Result<(), AppEr
     deployment::command(
         "/usr/bin/chown",
         &[
-            &format!("{user}:{user}"),
+            &format!("{operator}:{user}"),
+            uploads.to_str().ok_or_else(|| invalid("Invalid path"))?,
+        ],
+    )
+    .await?;
+    deployment::command(
+        "/usr/bin/chmod",
+        &[
+            "2770",
             uploads.to_str().ok_or_else(|| invalid("Invalid path"))?,
         ],
     )

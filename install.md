@@ -1,4 +1,4 @@
-# Cài binary Webshop trên VPS — v1.1.5
+# Cài binary Webshop trên VPS — v1.1.6
 
 Bộ cài dành cho Linux x86_64 GNU; không cần Rust/Cargo trên VPS. Kiểm tra yêu cầu
 glibc trong release manifest. Không dùng bộ cài v1.1.0 cho bản cài mới.
@@ -9,9 +9,9 @@ Chạy trong một thư mục trống trên VPS:
 
 ```bash
 curl --fail --location --output webshop-bootstrap \
-  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.5/webshop-bootstrap-v1.1.5-x86_64-unknown-linux-gnu
+  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.6/webshop-bootstrap-v1.1.6-x86_64-unknown-linux-gnu
 curl --fail --location --output SHA256SUMS \
-  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.5/SHA256SUMS
+  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.6/SHA256SUMS
 ```
 
 Kiểm tra SHA-256 bootstrap theo giá trị công bố trên trang Release trước khi cấp
@@ -22,9 +22,9 @@ nguồn tải rồi coi đó là bằng chứng tin cậy.
 Tên file cục bộ đã đổi thành `webshop-bootstrap`, nên dùng đúng dòng checksum:
 
 ```bash
-awk '$2 == "webshop-bootstrap-v1.1.5-x86_64-unknown-linux-gnu" {print $1 "  webshop-bootstrap"}' SHA256SUMS | sha256sum --check --strict
+awk '$2 == "webshop-bootstrap-v1.1.6-x86_64-unknown-linux-gnu" {print $1 "  webshop-bootstrap"}' SHA256SUMS | sha256sum --check --strict
 chmod +x webshop-bootstrap
-./webshop-bootstrap install --version 1.1.5 --check
+./webshop-bootstrap install --version 1.1.6 --check
 ```
 
 `--check` tải và kiểm tra manifest/chữ ký, archive, binary, glibc và version CLI;
@@ -43,7 +43,7 @@ root đăng nhập riêng. Không cần chown các thư mục cha về root.
 Ví dụ `/home/data` đã mount SSD và có quyền phù hợp:
 
 ```bash
-sudo ./webshop-bootstrap install --version 1.1.5 --install-root /home/data/webshop
+sudo ./webshop-bootstrap install --version 1.1.6 --install-root /home/data/webshop
 sudo ./webshop install --site shop-a --install-root /home/data/webshop
 ```
 
@@ -69,7 +69,7 @@ proxy và HTTPS không được tự tạo ở bước install.
 ## Tiếp tục khi gián đoạn
 
 ```bash
-sudo ./webshop-bootstrap install --version 1.1.5 --install-root /home/data/webshop --resume
+sudo ./webshop-bootstrap install --version 1.1.6 --install-root /home/data/webshop --resume
 sudo ./webshop install --site shop-a --install-root /home/data/webshop --resume
 ```
 
@@ -95,7 +95,7 @@ tra readiness từng site. Site chưa hoàn tất hoặc DB lỗi chặn update 
 Không ghi đè env/uploads; release đổi schema vẫn bị chặn cho đến khi có workflow
 backup/migrate/recovery. Rollback chỉ dành cho binary cùng schema.
 
-Khóa của v1.1.5 khác bộ release thử v1.1.0. Không tự xoay khóa của bản cài cũ;
+Khóa của v1.1.6 khác bộ release thử v1.1.0. Không tự xoay khóa của bản cài cũ;
 không dùng bootstrap ghi đè bản có site. Cần xác minh khóa và chuyển cấu hình
 quản trị có chủ đích nếu đã cài v1.1.0.
 
@@ -110,12 +110,12 @@ Không sửa database hoặc service hiện có để kiểm thử bộ cài.
 
 Tài liệu thiết kế: [docs/install-binary.md](docs/install-binary.md).
 
-## Đường cài thuộc user (v1.1.5)
+## Đường cài thuộc user (v1.1.6)
 
 Ví dụ được hỗ trợ khi user `tienlavan` gọi sudo:
 
 ```bash
-sudo ./webshop-bootstrap install --version 1.1.5 \
+sudo ./webshop-bootstrap install --version 1.1.6 \
   --install-root /home/data/sites/rustapps/shopbackend
 sudo ./webshop install --site shop-a \
   --install-root /home/data/sites/rustapps/shopbackend
@@ -125,13 +125,13 @@ Group có nhiều thành viên có quyền ghi không được coi là group ri�
 quyền traverse đến thư mục site phải phù hợp với service user; không tự mở quyền
 hoặc đổi ACL các thư mục cha. Backend vẫn chạy bằng user dịch vụ riêng.
 
-## Cài ngay thư mục đang đứng, group dùng chung (v1.1.5)
+## Cài ngay thư mục đang đứng, group dùng chung (v1.1.6)
 
 Đứng tại thư mục muốn chứa backend, ví dụ:
 
 ```bash
 cd /home/data/sites/rustapps/shopbackend
-sudo ./webshop-bootstrap install --version 1.1.5 --allow-shared-group
+sudo ./webshop-bootstrap install --version 1.1.6 --allow-shared-group
 sudo ./webshop install --site shop-a
 ```
 
@@ -147,7 +147,7 @@ Vẫn chặn world-write và group khác chưa được chấp thuận. Nếu c�
 có quyền ghi khác nhau, CLI dừng để người vận hành xác định policy.
 
 Bootstrap lưu `accepted_shared_group` vào `bootstrap.toml` và
-`<install_root>/update.toml`. Chỉ file policy regular thuộc root, không cho group
+`<install_root>/update.toml`. Chỉ file policy regular thuộc root hoặc user gọi sudo, không cho group
 hoặc other ghi mới có quyền bật ngoại lệ đã lưu. Install/update dùng lại policy.
 Backend vẫn chạy service user riêng. Chỉ sửa policy khi hiểu ranh giới quyền của
 toàn bộ thành viên group; không tự chấp nhận nhóm khác qua dữ liệu env.
@@ -155,7 +155,7 @@ toàn bộ thành viên group; không tự chấp nhận nhóm khác qua dữ li
 Bộ cài không thêm/chỉnh ACL ở thư mục cha; service user vẫn cần quyền traverse.
 Lỗi schema migration trước đó là vấn đề riêng, chưa được sửa trong bản quyền path.
 
-## v1.1.5: bản cài local độc lập
+## v1.1.6: bản cài local độc lập
 
 Bootstrap chỉ tạo `./webshop -> current/bin/webshop` và `./update.toml` trong
 thư mục cài. Không kiểm tra/ghi `/usr/local/bin/webshop` hoặc
@@ -166,3 +166,27 @@ thư mục cài. Không kiểm tra/ghi `/usr/local/bin/webshop` hoặc
 Nếu bootstrap cũ đã giải nén release nhưng dừng vì config toàn hệ thống trùng,
 và chưa có site, chạy bootstrap mới với `--resume --allow-shared-group` để hoàn
 thiện bản cài local. Không xóa database hoặc thư mục sites để ép tiếp tục.
+
+## Quyền sở hữu bản cài (v1.1.6)
+
+Bootstrap đặt owner/group của các file triển khai công khai theo owner/group của
+thư mục cài hiện có. Thư mục mới kế thừa owner/group từ parent. Các thư mục cài,
+`releases`, `shared`, release và `bin` dùng `0755`; binary dùng `0755`;
+`bootstrap.toml`, `update.toml`, manifest và operation lock dùng `0644`.
+Symlink `current` và `webshop` cũng thuộc owner đó.
+
+Toàn bộ file/thư mục được tạo và giữ lại bên trong bản cài kế thừa owner của
+thư mục cài, bao gồm site registry, secrets, backups, release và metadata update.
+Không chown đệ quy dữ liệu không liên quan. Không đổi owner/quyền thư mục cha.
+File `.env` dùng owner vận hành, group riêng của service và quyền `0640`;
+uploads dùng owner vận hành, group service và `2770` để service ghi được.
+Checkpoint và backups giữ `0600`/`0700`. Unit trong `/etc/systemd/system`
+vẫn thuộc root theo cơ chế systemd, nằm ngoài thư mục cài.
+Parent có group dùng chung được ghi vẫn cần `--allow-shared-group` vì chown
+thư mục con không ngăn thành viên group thay thế thư mục con qua parent.
+
+`--resume` chấp nhận cấu hình local cùng root/key dù khác định dạng TOML, và có
+thể bổ sung group được chấp thuận tường minh nếu cấu hình cũ chưa lưu group.
+Root/key khác thật vẫn bị chặn; đổi owner không sửa được nội dung cấu hình sai.
+Lỗi `Existing updater config belongs to another install` đến từ bootstrap cũ;
+source hiện tại chỉ dùng cấu hình local, không sửa cấu hình hệ thống cũ.

@@ -1,4 +1,4 @@
-//! Bounded release extraction; accepts only the two manifest-pinned executables.
+//! Bounded owner-inheriting extraction of the two manifest-pinned executables.
 //! Giải nén có giới hạn; chỉ nhận hai executable có hash trong manifest.
 
 use super::model::{MAX_UNPACKED, Manifest, invalid};
@@ -66,6 +66,7 @@ pub fn extract(archive: &Path, destination: &Path, manifest: &Manifest) -> Resul
             return Err(invalid("Unpacked release exceeds size limit"));
         }
         fs::create_dir_all(destination.join("bin"))?;
+        crate::cli::commands::deployment::inherit_owner(&destination.join("bin"), destination)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -76,6 +77,7 @@ pub fn extract(archive: &Path, destination: &Path, manifest: &Manifest) -> Resul
             .write(true)
             .create_new(true)
             .open(&output)?;
+        crate::cli::commands::deployment::inherit_owner(&output, &destination.join("bin"))?;
         let copied = std::io::copy(&mut entry, &mut file)?;
         if copied != entry.size() {
             return Err(invalid("Truncated archive entry"));

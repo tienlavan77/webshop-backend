@@ -1,4 +1,4 @@
-//! Signed first-release installer and non-mutating download verification.
+//! Signed first-release installer, owner-scoped deployment files and read-only verification.
 //! Bộ cài release đầu tiên đã ký và kiểm tra tải không thay đổi hệ thống.
 
 use super::{
@@ -109,6 +109,93 @@ fn management_paths(root: &Path) -> (PathBuf, PathBuf) {
     (root.join("webshop"), root.join("update.toml"))
 }
 
+/// Normalize only known public deployment entries; never traverse sites, secrets or parents.
+fn deployment_ownership(root: &Path, release: &Path) -> Result<(), AppError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, lchown};
+    let owner = fs::symlink_metadata(root)?;
+    let mut entries = vec![(root.to_owned(), 0o755)];
+    for name in ["releases", "shared", "sites"] {
+        entries.push((root.join(name), 0o755));
+    }
+    entries.push((root.join("backups"), 0o700));
+    entries.push((release.to_owned(), 0o755));
+    entries.push((release.join("bin"), 0o755));
+    for (name, mode) in [
+        ("bin/webshop", 0o755),
+        ("bin/webshop-server", 0o755),
+        ("release-manifest.json", 0o644),
+        ("release-manifest.json.minisig", 0o644),
+    ] {
+        entries.push((release.join(name), mode));
+    }
+    for name in ["bootstrap.toml", "update.toml", ".operation.lock"] {
+        entries.push((root.join(name), 0o644));
+    }
+    // Validate the complete list before changing any ownership or permissions.
+    for (path, _) in &entries {
+        let metadata = fs::symlink_metadata(path)?;
+        if !(metadata.is_file() || metadata.is_dir()) {
+            return Err(invalid(format!(
+                "Deployment entry must not be a symlink: {}",
+                path.display()
+            )));
+        }
+    }
+    for (path, mode) in entries {
+        chown(&path, Some(owner.uid()), Some(owner.gid()))?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
+    }
+    for name in ["current", "webshop"] {
+        let path = root.join(name);
+        if !fs::symlink_metadata(&path)?.file_type().is_symlink() {
+            return Err(invalid("Deployment pointer must be a symlink"));
+        }
+        lchown(path, Some(owner.uid()), Some(owner.gid()))?;
+    }
+    Ok(())
+}
+
+/// Compare parsed local policies before mutation; resume may add explicit group approval.
+fn validate_existing_policy(
+    path: &Path,
+    deploy: &Deployment,
+    resume: bool,
+) -> Result<(), AppError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if !metadata.is_file() {
+        return Err(invalid("Local deployment policy must be a regular file"));
+    }
+    runtime::trusted_path(path)?;
+    let existing: Deployment = toml::from_str(
+        std::str::from_utf8(&runtime::read_bounded(path, 65536)?)
+            .map_err(|_| invalid("Invalid local deployment policy encoding"))?,
+    )
+    .map_err(|_| {
+        invalid(format!(
+            "Unsupported local policy {}; preserve it and inspect before resume",
+            path.display()
+        ))
+    })?;
+    if existing.install_root != deploy.install_root || existing.public_key != deploy.public_key {
+        return Err(invalid(format!(
+            "Local policy {} records a different install root or signing key; chown cannot repair this mismatch",
+            path.display()
+        )));
+    }
+    if existing.accepted_shared_group != deploy.accepted_shared_group
+        && !(resume && existing.accepted_shared_group.is_none())
+    {
+        return Err(invalid(
+            "Changing saved group trust requires --resume and explicit approval; existing group approval is never replaced",
+        ));
+    }
+    Ok(())
+}
+
 /// Download, verify, then install; reject live installations and preserve shared data.
 /// Tải/xác minh rồi cài; chặn bản cài đang hoạt động và giữ dữ liệu shared.
 pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
@@ -147,6 +234,11 @@ pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
         return Err(invalid("Choose an exact stable version"));
     }
     let (cli_link, update_path) = management_paths(&args.install_root);
+    let deploy = Deployment {
+        install_root: args.install_root.clone(),
+        public_key: args.public_key.clone(),
+        accepted_shared_group,
+    };
     if !args.check {
         let parent = args
             .install_root
@@ -176,6 +268,12 @@ pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
                     "Existing local webshop entry is not the expected current/bin/webshop symlink",
                 ));
             }
+        }
+        for path in [
+            args.install_root.join("bootstrap.toml"),
+            update_path.clone(),
+        ] {
+            validate_existing_policy(&path, &deploy, args.resume)?;
         }
     }
     let client = runtime::client()?;
@@ -231,7 +329,20 @@ pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
     let _lock = if args.check {
         None
     } else {
+        use std::os::unix::fs::{MetadataExt, chown};
+        let inherited_owner = if !args.install_root.exists() {
+            Some(fs::metadata(
+                args.install_root
+                    .parent()
+                    .ok_or_else(|| invalid("Missing install parent"))?,
+            )?)
+        } else {
+            None
+        };
         deployment::directory(&args.install_root, 0o755)?;
+        if let Some(owner) = inherited_owner {
+            chown(&args.install_root, Some(owner.uid()), Some(owner.gid()))?;
+        }
         Some(deployment::lock(&args.install_root)?)
     };
     let temp = if args.check {
@@ -291,31 +402,19 @@ pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
         fs::rename(&payload, &destination)?;
         File::open(args.install_root.join("releases"))?.sync_all()?;
     }
-    let deploy = Deployment {
-        install_root: args.install_root.clone(),
-        public_key: args.public_key,
-        accepted_shared_group,
-    };
     let encoded = toml::to_string_pretty(&deploy)
         .map_err(|_| invalid("Cannot encode bootstrap configuration"))?;
     let config_path = args.install_root.join("bootstrap.toml");
-    if config_path.exists() && fs::read_to_string(&config_path)? != encoded {
-        return Err(invalid(
-            "Existing bootstrap config differs; refusing trust/key replacement",
-        ));
-    }
+    validate_existing_policy(&config_path, &deploy, args.resume)?;
     deployment::write(&config_path, encoded.as_bytes(), 0o644)?;
-    if update_path.exists() && fs::read_to_string(&update_path)? != encoded {
-        return Err(invalid(
-            "Existing local update.toml differs; refusing configuration overwrite",
-        ));
-    }
+    validate_existing_policy(&update_path, &deploy, args.resume)?;
     deployment::write(&update_path, encoded.as_bytes(), 0o644)?;
     runtime::switch(&config, "current", &destination)?;
     if fs::symlink_metadata(&cli_link).is_err() {
         std::os::unix::fs::symlink("current/bin/webshop", &cli_link)?;
         File::open(&args.install_root)?.sync_all()?;
     }
+    deployment_ownership(&args.install_root, &destination)?;
     println!(
         "Installed Webshop {} at {}. From that directory run: sudo ./webshop install --site shop-a",
         manifest.version,
@@ -327,6 +426,55 @@ pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Public-file normalization preserves secrets and rejects linked payload entries.
+    #[test]
+    fn ownership_is_scoped_and_does_not_follow_symlinks() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let release = root.join("releases/v1.1.5");
+        fs::create_dir_all(release.join("bin")).unwrap();
+        fs::create_dir_all(root.join("sites/shop-a")).unwrap();
+        fs::create_dir(root.join("shared")).unwrap();
+        fs::create_dir(root.join("backups")).unwrap();
+        let secret = root.join("sites/shop-a/webshop.env");
+        fs::write(&secret, b"secret").unwrap();
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+        for path in [
+            root.join("bootstrap.toml"),
+            root.join("update.toml"),
+            root.join(".operation.lock"),
+            release.join("bin/webshop"),
+            release.join("bin/webshop-server"),
+            release.join("release-manifest.json"),
+            release.join("release-manifest.json.minisig"),
+        ] {
+            fs::write(path, b"fixture").unwrap();
+        }
+        symlink("releases/v1.1.5", root.join("current")).unwrap();
+        symlink("current/bin/webshop", root.join("webshop")).unwrap();
+        deployment_ownership(root, &release).unwrap();
+        assert_eq!(
+            fs::metadata(root.join("update.toml")).unwrap().uid(),
+            fs::metadata(root).unwrap().uid()
+        );
+        assert_eq!(
+            fs::metadata(root.join("update.toml")).unwrap().mode() & 0o777,
+            0o644
+        );
+        assert_eq!(
+            fs::metadata(release.join("bin/webshop")).unwrap().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(fs::metadata(&secret).unwrap().mode() & 0o777, 0o600);
+        fs::remove_file(release.join("bin/webshop")).unwrap();
+        symlink(&secret, release.join("bin/webshop")).unwrap();
+        assert!(deployment_ownership(root, &release).is_err());
+        assert_eq!(fs::read(&secret).unwrap(), b"secret");
+        assert_eq!(fs::metadata(secret).unwrap().mode() & 0o777, 0o600);
+    }
+
     /// Two local installations never share a CLI pointer or updater config.
     /// Hai bản cài local không chia sẻ con trỏ CLI hoặc cấu hình updater.
     #[test]

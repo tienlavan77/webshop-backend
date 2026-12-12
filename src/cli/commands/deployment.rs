@@ -1,4 +1,4 @@
-//! Trusted deployment registry, safe files and local service operations.
+//! Trusted deployment registry, owner-inheriting files and local service operations.
 //! Registry triển khai đáng tin cậy, ghi file an toàn và thao tác service local.
 
 use super::update::{
@@ -190,8 +190,18 @@ pub fn directory(path: &Path, mode: u32) -> Result<(), AppError> {
         let parent = path.parent().ok_or_else(|| invalid("Missing parent"))?;
         runtime::trusted_path(parent)?;
         fs::create_dir(path)?;
+        inherit_owner(path, parent)?;
     }
     fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    Ok(())
+}
+
+/// Assign a newly created entry to its containing directory's owner and group.
+/// System directories retain root ownership; deployment directories retain their operator.
+pub(crate) fn inherit_owner(path: &Path, parent: &Path) -> Result<(), AppError> {
+    use std::os::unix::fs::{MetadataExt, lchown};
+    let owner = fs::metadata(parent)?;
+    lchown(path, Some(owner.uid()), Some(owner.gid()))?;
     Ok(())
 }
 
@@ -202,6 +212,14 @@ pub fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<(), AppError> {
     let parent = path.parent().ok_or_else(|| invalid("Missing parent"))?;
     runtime::trusted_path(parent)?;
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    inherit_owner(temp.path(), parent)?;
+    if let Ok(existing) = fs::symlink_metadata(path) {
+        use std::os::unix::fs::{MetadataExt, chown};
+        if !existing.is_file() {
+            return Err(invalid("Refusing to replace a non-regular deployment file"));
+        }
+        chown(temp.path(), Some(existing.uid()), Some(existing.gid()))?;
+    }
     temp.as_file()
         .set_permissions(fs::Permissions::from_mode(mode))?;
     temp.write_all(bytes)?;
@@ -223,7 +241,8 @@ pub fn lock(root: &Path) -> Result<File, AppError> {
         .write(true)
         .create(true)
         .truncate(false)
-        .open(path)?;
+        .open(&path)?;
+    inherit_owner(&path, root)?;
     file.try_lock_exclusive()
         .map_err(|_| invalid("Another install/update operation is running"))?;
     Ok(file)

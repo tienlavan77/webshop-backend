@@ -277,6 +277,19 @@ pub(crate) fn atomic_file(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
         .parent()
         .ok_or_else(|| invalid("Missing parent directory"))?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    crate::cli::commands::deployment::inherit_owner(temporary.path(), parent)?;
+    if let Ok(existing) = fs::symlink_metadata(path) {
+        use std::os::unix::fs::{MetadataExt, chown};
+        if !existing.is_file() {
+            return Err(invalid(
+                "Atomic metadata destination must be a regular file",
+            ));
+        }
+        chown(temporary.path(), Some(existing.uid()), Some(existing.gid()))?;
+        temporary
+            .as_file()
+            .set_permissions(existing.permissions())?;
+    }
     temporary.write_all(bytes)?;
     temporary.as_file().sync_all()?;
     temporary
@@ -303,6 +316,7 @@ pub(crate) fn switch(config: &Config, name: &str, destination: &Path) -> Result<
             .install_root
             .join(format!(".{name}-{}", uuid::Uuid::new_v4()));
         std::os::unix::fs::symlink(destination, &temporary)?;
+        crate::cli::commands::deployment::inherit_owner(&temporary, &config.install_root)?;
         if let Err(error) = fs::rename(&temporary, config.install_root.join(name)) {
             let _ = fs::remove_file(temporary);
             return Err(error.into());
@@ -396,15 +410,18 @@ pub(crate) fn accept_shared_group(group: Option<u32>) {
     );
 }
 
-/// Validate a protected policy file before enabling its saved group exception.
+/// Validate a root/operator-owned policy before enabling its saved group exception.
 /// Kiểm tra file policy được bảo vệ trước khi bật ngoại lệ group đã lưu.
 pub(crate) fn load_group_policy(path: &Path, group: Option<u32>) -> Result<(), AppError> {
     use std::os::unix::fs::MetadataExt;
     if group.is_some() {
         let metadata = fs::symlink_metadata(path)?;
-        if !metadata.is_file() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
+        if !metadata.is_file()
+            || (metadata.uid() != 0 && metadata.uid() != operator_uid()?)
+            || metadata.mode() & 0o022 != 0
+        {
             return Err(invalid(
-                "Saved shared-group policy must be a root-owned regular file without group/other write access",
+                "Saved shared-group policy must be a root/operator-owned regular file without group/other write access",
             ));
         }
     }
@@ -707,7 +724,8 @@ pub async fn execute(args: UpdateArgs) -> Result<(), AppError> {
             .write(true)
             .create(true)
             .truncate(false)
-            .open(path)?;
+            .open(&path)?;
+        crate::cli::commands::deployment::inherit_owner(&path, &config.install_root)?;
         file.try_lock_exclusive()
             .map_err(|_| invalid("Another install/update operation is running"))?;
         Some(file)
@@ -870,6 +888,9 @@ pub async fn execute(args: UpdateArgs) -> Result<(), AppError> {
     file.sync_all()?;
     let stage = temporary.path().join("payload");
     fs::create_dir(&stage)?;
+    if modifying {
+        crate::cli::commands::deployment::inherit_owner(&stage, &config.install_root)?;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
