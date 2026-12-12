@@ -1,11 +1,11 @@
-//! Deployment migration profiles with immutable SQLx checksums.
+//! Deployment migration profiles with immutable checksums and verified MariaDB recovery.
 //! Profile migration triển khai giữ nguyên checksum SQLx đã phát hành.
 
 use crate::shared::error::AppError;
 use serde::{Deserialize, Serialize};
 use sqlx::{
     MySqlPool,
-    migrate::{Migrate, MigrateError, Migrator},
+    migrate::{MigrateError, Migrator},
 };
 use std::{borrow::Cow, collections::BTreeMap};
 
@@ -68,21 +68,9 @@ pub async fn installed_profile(pool: &MySqlPool) -> Result<SiteProfile, AppError
     }
 }
 
-/// Apply the selected immutable migration set. / Áp dụng tập migration bất biến đã chọn.
+/// Apply or resume the selected immutable migration set through verified schema checkpoints.
 pub async fn run_profile(pool: &MySqlPool, profile: SiteProfile) -> Result<(), MigrateError> {
-    let mut connection = pool.acquire().await?;
-    connection.close_on_drop();
-    connection.lock().await?;
-    let result = async {
-        connection.ensure_migrations_table().await?;
-        let mut migrations = migrator(profile);
-        super::recovery::recover(&mut connection, &migrations).await?;
-        migrations.set_locking(false);
-        migrations.run_direct(&mut *connection).await
-    }
-    .await;
-    let unlock = connection.unlock().await;
-    result.and(unlock)
+    super::recovery::run(pool, &migrator(profile)).await
 }
 
 /// Filter signed migration inventories for a selected profile.

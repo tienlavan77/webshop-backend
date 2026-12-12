@@ -1,161 +1,533 @@
-//! Narrow recovery of completed MariaDB DDL with unfinished SQLx bookkeeping.
-//! Repairs only pinned migrations after verifying every schema change under the migration lock.
+//! MariaDB migration runner with checksum-bound, statement-level schema checkpoints.
+//! Runs DDL in autocommit mode and resumes only verified states without deleting site data.
 
+use serde::Deserialize;
 use sqlx::{
-    MySqlConnection, Row,
-    migrate::{MigrateError, Migrator},
+    MySqlConnection, MySqlPool, Row,
+    migrate::{Migrate, MigrateError, Migrator},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Instant,
 };
 
-/// Compare SQL schema expressions across MariaDB formatting differences.
-fn normalized(value: &str) -> String {
-    value
-        .chars()
-        .filter(|c| !c.is_whitespace() && !matches!(c, '`' | '(' | ')'))
-        .flat_map(char::to_lowercase)
-        .collect()
+/// Reviewed migration statements and reference schemas generated on disposable MariaDB.
+#[derive(Deserialize)]
+struct Plan {
+    checksum: String,
+    steps: Vec<Step>,
 }
 
-/// Read exact index composition and uniqueness without inferring from the index name.
-async fn index_matches(
+/// One atomic DDL operation or explicitly reviewed, repeatable role/permission seed.
+#[derive(Deserialize)]
+struct Step {
+    table: Option<String>,
+    sql: String,
+    before: Option<String>,
+    after: Option<String>,
+    repeatable: bool,
+}
+
+/// Report a version-specific conflict without printing row data or credentials.
+fn conflict(version: i64, detail: impl std::fmt::Display) -> MigrateError {
+    MigrateError::Source(Box::new(std::io::Error::other(format!(
+        "migration {version}: {detail}; data and SQLx history preserved"
+    ))))
+}
+
+/// Load compiled reference checkpoints; these are covered by the signed release binaries.
+fn plans() -> Result<BTreeMap<i64, Plan>, MigrateError> {
+    serde_json::from_str(include_str!(
+        "../../../migration-history/schema-checkpoints.json"
+    ))
+    .map_err(|e| conflict(0, format!("invalid compiled checkpoint catalog: {e}")))
+}
+
+/// Ignore only the table's mutable AUTO_INCREMENT counter, retaining all schema definitions.
+fn canonical_schema(create: &str) -> String {
+    let Some((body, options)) = create.rsplit_once(") ENGINE=") else {
+        return create.to_owned();
+    };
+    let options = options
+        .split(' ')
+        .filter(|part| !part.starts_with("AUTO_INCREMENT="))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("{body}) ENGINE={options}")
+}
+
+/// Read the full table schema and refuse automatic mutation when custom triggers are present.
+async fn schema(
     connection: &mut MySqlConnection,
     table: &str,
-    name: &str,
-    columns: &str,
-    non_unique: i64,
-) -> Result<bool, sqlx::Error> {
-    let row = sqlx::query("SELECT GROUP_CONCAT(column_name ORDER BY seq_in_index SEPARATOR ',') AS cols, MIN(non_unique) AS nu, CAST(SUM(sub_part IS NOT NULL) AS SIGNED) AS prefixes FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=?")
-        .bind(table).bind(name).fetch_one(connection).await?;
-    Ok(
-        row.try_get::<Option<String>, _>("cols")?.as_deref() == Some(columns)
-            && row.try_get::<Option<i64>, _>("nu")? == Some(non_unique)
-            && row.try_get::<Option<i64>, _>("prefixes")? == Some(0),
-    )
+) -> Result<Option<String>, MigrateError> {
+    if !table.bytes().all(|c| c.is_ascii_lowercase() || c == b'_') {
+        return Err(conflict(
+            0,
+            "invalid table identifier in checkpoint catalog",
+        ));
+    }
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?")
+        .bind(table).fetch_one(&mut *connection).await?;
+    if exists == 0 {
+        return Ok(None);
+    }
+    let triggers: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND event_object_table=?")
+        .bind(table).fetch_one(&mut *connection).await?;
+    if triggers != 0 {
+        return Err(conflict(
+            0,
+            format!("custom triggers on {table} require review"),
+        ));
+    }
+    let row = sqlx::query(&format!("SHOW CREATE TABLE `{table}`"))
+        .fetch_one(connection)
+        .await?;
+    Ok(Some(canonical_schema(&row.try_get::<String, _>(1)?)))
 }
 
-/// Verify the versioning columns, indexes, checks and foreign key added by migration 02100.
-async fn content_version_complete(connection: &mut MySqlConnection) -> Result<bool, sqlx::Error> {
-    let rows = sqlx::query("SELECT column_name,data_type,column_type,is_nullable,column_default,character_maximum_length,generation_expression,extra FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='contents'")
-        .fetch_all(&mut *connection).await?;
-    for (name, kind, nullable, default, length) in [
-        ("version", "bigint", "NO", Some("1"), None),
-        ("is_current", "tinyint", "NO", Some("1"), None),
-        ("current_marker", "tinyint", "YES", None, None),
-        ("created_by", "bigint", "YES", Some("NULL"), None),
-        ("change_note", "varchar", "YES", Some("NULL"), Some(500_u64)),
-    ] {
-        let Some(row) = rows
+/// Locate completed statement prefixes independently for every table before any mutation.
+/// A divergent column, index, foreign key, check, engine or collation blocks replay.
+async fn completed_steps(
+    connection: &mut MySqlConnection,
+    version: i64,
+    plan: &Plan,
+) -> Result<BTreeSet<usize>, MigrateError> {
+    let mut completed = BTreeSet::new();
+    let tables: BTreeSet<_> = plan
+        .steps
+        .iter()
+        .filter_map(|s| s.table.as_deref())
+        .collect();
+    for table in tables {
+        let actual = schema(connection, table).await?;
+        let steps: Vec<_> = plan
+            .steps
             .iter()
-            .find(|r| r.get::<String, _>("column_name") == name)
-        else {
-            return Ok(false);
-        };
-        let actual_default: Option<String> = row.try_get("column_default")?;
-        if row.try_get::<String, _>("data_type")? != kind
-            || row.try_get::<String, _>("is_nullable")? != nullable
-            || (name != "current_marker" && actual_default.as_deref() != default)
-            || (length.is_some()
-                && row.try_get::<Option<u64>, _>("character_maximum_length")? != length)
-            || (kind == "bigint"
-                && !row
-                    .try_get::<String, _>("column_type")?
-                    .contains("unsigned"))
-        {
-            return Ok(false);
-        }
-        if name == "current_marker" {
-            let expression: String = row.try_get("generation_expression")?;
-            if normalized(&expression) != "casewhenis_current=1then1elsenullend"
-                || !row
-                    .try_get::<String, _>("extra")?
-                    .contains("STORED GENERATED")
-            {
-                return Ok(false);
+            .enumerate()
+            .filter(|(_, s)| s.table.as_deref() == Some(table))
+            .collect();
+        let position = steps.iter().rposition(|(_, s)| s.after == actual);
+        if let Some(position) = position {
+            for (index, _) in &steps[..=position] {
+                completed.insert(*index);
             }
+        } else if actual != steps[0].1.before {
+            return Err(conflict(
+                version,
+                format!(
+                    "schema of {table} matches no reviewed checkpoint; automatic repair refused"
+                ),
+            ));
         }
     }
-    for (name, columns) in [
-        (
-            "uq_contents_version",
-            "entity_type,relation_id,language_code,version",
-        ),
-        (
-            "uq_contents_current",
-            "entity_type,relation_id,language_code,current_marker",
-        ),
-    ] {
-        if !index_matches(connection, "contents", name, columns, 0).await? {
-            return Ok(false);
-        }
-    }
-    let old: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='contents' AND index_name='uq_contents_entity_language'").fetch_one(&mut *connection).await?;
-    if old != 0 {
-        return Ok(false);
-    }
-    let checks = sqlx::query("SELECT constraint_name,check_clause FROM information_schema.check_constraints WHERE constraint_schema=DATABASE() AND table_name='contents'").fetch_all(&mut *connection).await?;
-    for (name, expression) in [
-        ("chk_contents_version", "version>0"),
-        ("chk_contents_current", "is_currentin0,1"),
-    ] {
-        if !checks.iter().any(|r| {
-            r.get::<String, _>("constraint_name") == name
-                && normalized(&r.get::<String, _>("check_clause")) == expression
-        }) {
-            return Ok(false);
-        }
-    }
-    let foreign_keys: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM information_schema.key_column_usage k JOIN information_schema.referential_constraints r ON r.constraint_schema=k.constraint_schema AND r.table_name=k.table_name AND r.constraint_name=k.constraint_name WHERE k.table_schema=DATABASE() AND k.table_name='contents' AND k.constraint_name='fk_contents_created_by' AND k.column_name='created_by' AND k.referenced_table_schema=DATABASE() AND k.referenced_table_name='users' AND k.referenced_column_name='id' AND r.delete_rule='SET NULL'").fetch_one(connection).await?;
-    Ok(foreign_keys == 1)
+    Ok(completed)
 }
 
-/// Reconcile only a completed known DDL change with an exact embedded SQLx checksum.
-/// Unknown, partially applied or modified migrations stay dirty and block installation.
-pub(super) async fn recover(
+/// Validate all applied history before allowing recovery, including missing/checksum/profile conflicts.
+async fn history(
     connection: &mut MySqlConnection,
     migrator: &Migrator,
-) -> Result<(), MigrateError> {
-    let rows = sqlx::query(
-        "SELECT version,checksum FROM _sqlx_migrations WHERE success=FALSE ORDER BY version",
-    )
-    .fetch_all(&mut *connection)
-    .await?;
+) -> Result<BTreeMap<i64, bool>, MigrateError> {
+    let rows =
+        sqlx::query("SELECT version,checksum,success FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(connection)
+            .await?;
+    let mut applied = BTreeMap::new();
     for row in rows {
         let version: i64 = row.try_get("version")?;
         let checksum: Vec<u8> = row.try_get("checksum")?;
-        let migration = migrator
+        let found = migrator
             .iter()
             .find(|m| m.version == version && m.migration_type.is_up_migration())
             .ok_or(MigrateError::VersionMissing(version))?;
-        if checksum.as_slice() != migration.checksum.as_ref() {
+        if checksum.as_slice() != found.checksum.as_ref() {
             return Err(MigrateError::VersionMismatch(version));
         }
-        let complete = match version {
-            20261215002100 => content_version_complete(connection).await?,
-            20261215003200 => {
-                let old: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='media_metadata' AND index_name='uq_media_checksum'").fetch_one(&mut *connection).await?;
-                old == 0
-                    && index_matches(
-                        connection,
-                        "media_metadata",
-                        "idx_media_checksum",
-                        "checksum_sha256",
-                        1,
-                    )
-                    .await?
+        applied.insert(version, row.try_get::<bool, _>("success")?);
+    }
+    if let Some((&dirty, _)) = applied.iter().find(|(_, success)| !**success) {
+        if applied
+            .range((std::ops::Bound::Excluded(dirty), std::ops::Bound::Unbounded))
+            .any(|(_, success)| *success)
+        {
+            return Err(conflict(
+                dirty,
+                "completed later migrations prevent safe schema checkpoint recovery",
+            ));
+        }
+    }
+    Ok(applied)
+}
+
+/// Apply or resume reviewed migration steps with durable SQLx history and no DDL transaction wrapper.
+async fn run_locked(
+    connection: &mut MySqlConnection,
+    migrator: &Migrator,
+) -> Result<(), MigrateError> {
+    let plans = plans()?;
+    let applied = history(connection, migrator).await?;
+    for migration in migrator
+        .iter()
+        .filter(|m| m.migration_type.is_up_migration())
+    {
+        if applied.get(&migration.version) == Some(&true) {
+            continue;
+        }
+        let version = migration.version;
+        let plan = plans
+            .get(&version)
+            .ok_or_else(|| conflict(version, "no reviewed statement checkpoint plan"))?;
+        let expected: String = migration
+            .checksum
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if expected != plan.checksum {
+            return Err(MigrateError::VersionMismatch(version));
+        }
+        if plan
+            .steps
+            .iter()
+            .any(|step| step.table.is_none() && step.sql.starts_with("INSERT"))
+        {
+            let triggers: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema=DATABASE()",
+            )
+            .fetch_one(&mut *connection)
+            .await?;
+            if triggers != 0 {
+                return Err(conflict(
+                    version,
+                    "custom triggers prevent automatic seed replay",
+                ));
             }
-            _ => false,
-        };
-        if !complete {
-            return Err(MigrateError::Dirty(version));
         }
-        let result = sqlx::query("UPDATE _sqlx_migrations SET success=TRUE WHERE version=? AND checksum=? AND success=FALSE")
-            .bind(version).bind(checksum).execute(&mut *connection).await?;
+        // Validate every affected table before changing the schema or the dirty history entry.
+        let completed = completed_steps(connection, version, plan).await?;
+        if !applied.contains_key(&version) {
+            if !completed.is_empty() {
+                return Err(conflict(
+                    version,
+                    "schema exists without its migration history; refusing adoption",
+                ));
+            }
+            sqlx::query("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES(?,?,FALSE,?,-1)")
+                .bind(version).bind(&*migration.description).bind(&*migration.checksum)
+                .execute(&mut *connection).await?;
+        }
+        let start = Instant::now();
+        for (index, step) in plan.steps.iter().enumerate() {
+            if completed.contains(&index) {
+                continue;
+            }
+            if let Some(table) = &step.table {
+                if schema(connection, table).await? != step.before {
+                    return Err(conflict(
+                        version,
+                        format!("schema changed before step {} on {table}", index + 1),
+                    ));
+                }
+            } else if !step.repeatable {
+                return Err(conflict(
+                    version,
+                    "non-repeatable data step requires review",
+                ));
+            }
+            sqlx::raw_sql(&step.sql)
+                .execute(&mut *connection)
+                .await
+                .map_err(|e| MigrateError::ExecuteMigration(e, version))?;
+            if let Some(table) = &step.table {
+                if schema(connection, table).await? != step.after {
+                    return Err(conflict(
+                        version,
+                        format!(
+                            "schema verification failed after step {} on {table}",
+                            index + 1
+                        ),
+                    ));
+                }
+            }
+        }
+        let result = sqlx::query("UPDATE _sqlx_migrations SET success=TRUE,execution_time=? WHERE version=? AND checksum=? AND success=FALSE")
+            .bind(i64::try_from(start.elapsed().as_nanos()).unwrap_or(i64::MAX))
+            .bind(version).bind(&*migration.checksum).execute(&mut *connection).await?;
         if result.rows_affected() != 1 {
-            return Err(MigrateError::Dirty(version));
+            return Err(conflict(
+                version,
+                "history completion did not update exactly one row",
+            ));
         }
-        tracing::warn!(
+        tracing::info!(
             version,
-            "Verified completed DDL and recovered SQLx migration bookkeeping"
+            recovered = applied.contains_key(&version),
+            "Verified schema migration completed"
         );
     }
     Ok(())
+}
+
+/// Hold the standard SQLx advisory lock on a dedicated autocommit connection for the whole run.
+/// Closing this connection on every outcome also releases locks after errors or cancellation.
+pub(super) async fn run(pool: &MySqlPool, migrator: &Migrator) -> Result<(), MigrateError> {
+    let mut connection = pool.acquire().await?;
+    connection.close_on_drop();
+    let transaction: u64 = sqlx::query_scalar("SELECT @@in_transaction")
+        .fetch_one(&mut *connection)
+        .await?;
+    if transaction != 0 {
+        return Err(conflict(
+            0,
+            "migration connection already has an active transaction",
+        ));
+    }
+    sqlx::raw_sql("SET SESSION autocommit=1; SET SESSION sql_quote_show_create=1")
+        .execute(&mut *connection)
+        .await?;
+    connection.lock().await?;
+    let result = async {
+        connection.ensure_migrations_table().await?;
+        run_locked(&mut connection, migrator).await
+    }
+    .await;
+    let unlock = connection.unlock().await;
+    result.and(unlock)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Open an isolated fixture schema; credentials and production socket paths are forbidden.
+    async fn fixture() -> (MySqlPool, MySqlPool, String) {
+        let socket = std::env::var("WEBSHOP_INSTALL_TEST_SOCKET").expect("disposable socket");
+        assert!(socket.starts_with("/tmp/webshop-install-db-"));
+        let options = sqlx::mysql::MySqlConnectOptions::new()
+            .socket(&socket)
+            .username("root");
+        let admin = sqlx::mysql::MySqlPoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone())
+            .await
+            .unwrap();
+        let name = format!("recover_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(&format!(
+            "CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+        ))
+        .execute(&admin)
+        .await
+        .unwrap();
+        let pool = sqlx::mysql::MySqlPoolOptions::new()
+            .max_connections(2)
+            .connect_with(options.database(&name))
+            .await
+            .unwrap();
+        (admin, pool, name)
+    }
+
+    /// Reproduce crashes before/after every reviewed DDL operation, including legacy whole-script SQL.
+    /// Verify resume preserves rows and seeds, and a second resume performs no schema work.
+    #[tokio::test]
+    #[ignore = "Requires an explicitly configured disposable MariaDB socket"]
+    async fn disposable_every_migration_checkpoint() {
+        use crate::infrastructure::database::profile::{SiteProfile, migrator};
+        let catalog = plans().unwrap();
+        let all = migrator(SiteProfile::Shop);
+        let up: Vec<_> = all
+            .iter()
+            .filter(|m| m.migration_type.is_up_migration())
+            .collect();
+        let mut cases = 0;
+        for (target_index, target) in up.iter().enumerate() {
+            let plan = &catalog[&target.version];
+            for cut in 0..=plan.steps.len() + 1 {
+                let (admin, pool, name) = fixture().await;
+                let mut connection = pool.acquire().await.unwrap();
+                connection.ensure_migrations_table().await.unwrap();
+                // Replay original immutable scripts, as existing VPS releases did.
+                for migration in &up[..target_index] {
+                    sqlx::raw_sql(&migration.sql)
+                        .execute(&mut *connection)
+                        .await
+                        .unwrap();
+                    sqlx::query("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES(?,?,TRUE,?,1)")
+                        .bind(migration.version).bind(&*migration.description).bind(&*migration.checksum).execute(&mut *connection).await.unwrap();
+                }
+                sqlx::query("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES(?,?,FALSE,?,-1)")
+                    .bind(target.version).bind(&*target.description).bind(&*target.checksum).execute(&mut *connection).await.unwrap();
+                if cut > plan.steps.len() {
+                    sqlx::raw_sql(&target.sql)
+                        .execute(&mut *connection)
+                        .await
+                        .unwrap();
+                } else {
+                    for step in &plan.steps[..cut] {
+                        sqlx::raw_sql(&step.sql)
+                            .execute(&mut *connection)
+                            .await
+                            .unwrap();
+                    }
+                }
+                let sentinel = target_index > 1;
+                if sentinel {
+                    sqlx::query("INSERT INTO users(username,email,password_hash) VALUES('checkpoint_sentinel','checkpoint@example.test','unchanged_hash')")
+                        .execute(&mut *connection).await.unwrap();
+                }
+                if target.version == 20261215003300 {
+                    sqlx::query("INSERT INTO user_profiles(user_id,full_name) SELECT id,'Existing profile' FROM users WHERE username='checkpoint_sentinel'")
+                        .execute(&mut *connection).await.unwrap();
+                    sqlx::query("INSERT INTO user_addresses(user_id,recipient_name,phone,address_line,province) SELECT id,'Existing recipient','123','Existing address','Existing province' FROM users WHERE username='checkpoint_sentinel'")
+                        .execute(&mut *connection).await.unwrap();
+                }
+                drop(connection);
+                run(&pool, &all).await.unwrap_or_else(|error| {
+                    panic!("version={} cut={cut}: {error}", target.version)
+                });
+                run(&pool, &all).await.unwrap();
+                let dirty: i64 =
+                    sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE success=FALSE")
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                assert_eq!(dirty, 0);
+                if sentinel {
+                    let hash: String = sqlx::query_scalar(
+                        "SELECT password_hash FROM users WHERE username='checkpoint_sentinel'",
+                    )
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    assert_eq!(hash, "unchanged_hash");
+                }
+                if target.version == 20261215003300 {
+                    let full_name: String =
+                        sqlx::query_scalar("SELECT full_name FROM user_profiles")
+                            .fetch_one(&pool)
+                            .await
+                            .unwrap();
+                    let address: String =
+                        sqlx::query_scalar("SELECT address_line FROM user_addresses")
+                            .fetch_one(&pool)
+                            .await
+                            .unwrap();
+                    assert_eq!(full_name, "Existing profile");
+                    assert_eq!(address, "Existing address");
+                }
+                let roles: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM roles")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                assert_eq!(roles, 3);
+                pool.close().await;
+                sqlx::query(&format!("DROP DATABASE `{name}`"))
+                    .execute(&admin)
+                    .await
+                    .unwrap();
+                admin.close().await;
+                cases += 1;
+            }
+        }
+        eprintln!(
+            "Verified {cases} interrupted migration checkpoints across {} migrations",
+            up.len()
+        );
+    }
+
+    /// Schema drift, unknown histories and checksum changes must never be marked successful.
+    #[tokio::test]
+    #[ignore = "Requires an explicitly configured disposable MariaDB socket"]
+    async fn disposable_recovery_rejects_conflicts() {
+        use crate::infrastructure::database::profile::{SiteProfile, migrator};
+        let all = migrator(SiteProfile::Shop);
+        let (admin, pool, name) = fixture().await;
+        run(&pool, &all).await.unwrap();
+        sqlx::query("UPDATE _sqlx_migrations SET checksum=X'00' WHERE version=20261215003300")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(matches!(
+            run(&pool, &all).await,
+            Err(MigrateError::VersionMismatch(20261215003300))
+        ));
+        let original = all
+            .iter()
+            .find(|m| m.version == 20261215003300 && m.migration_type.is_up_migration())
+            .unwrap();
+        sqlx::query("UPDATE _sqlx_migrations SET checksum=? WHERE version=?")
+            .bind(&*original.checksum)
+            .bind(original.version)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version>20261215003300")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE _sqlx_migrations SET success=FALSE WHERE version=20261215003300")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql("ALTER TABLE user_profiles MODIFY nickname VARCHAR(13) NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            run(&pool, &all)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("matches no reviewed checkpoint")
+        );
+        let success: bool =
+            sqlx::query_scalar("SELECT success FROM _sqlx_migrations WHERE version=20261215003300")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(!success);
+        pool.close().await;
+        sqlx::query(&format!("DROP DATABASE `{name}`"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        admin.close().await;
+    }
+
+    /// Every shipped up migration must have a checksum-bound review plan before release.
+    #[test]
+    fn checkpoint_catalog_covers_immutable_migrations() {
+        let plans = plans().unwrap();
+        let migrations = crate::infrastructure::database::profile::migrator(
+            crate::infrastructure::database::profile::SiteProfile::Shop,
+        );
+        for migration in migrations
+            .iter()
+            .filter(|m| m.migration_type.is_up_migration())
+        {
+            let plan = &plans[&migration.version];
+            let checksum: String = migration
+                .checksum
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            assert_eq!(plan.checksum, checksum);
+            assert!(!plan.steps.is_empty());
+            assert!(plan.steps.iter().all(|s| s.table.is_some() || s.repeatable));
+        }
+    }
+
+    /// Changing a row's auto-increment counter must not hide a changed column or index.
+    #[test]
+    fn schema_comparison_ignores_only_table_counter() {
+        assert_eq!(
+            canonical_schema(
+                "CREATE TABLE `t` (`id` bigint) ENGINE=InnoDB AUTO_INCREMENT=42 DEFAULT CHARSET=utf8mb4"
+            ),
+            "CREATE TABLE `t` (`id` bigint) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+        );
+        assert_ne!(
+            canonical_schema("CREATE TABLE `t` (`id` int) ENGINE=InnoDB"),
+            canonical_schema("CREATE TABLE `t` (`id` bigint) ENGINE=InnoDB")
+        );
+    }
 }

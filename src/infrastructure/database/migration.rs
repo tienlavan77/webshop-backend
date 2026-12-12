@@ -1,4 +1,4 @@
-//! SQLx migrations with checksum validation of retired, already-applied migrations.
+//! Verified MariaDB migrations with checksum validation of retired, already-applied scripts.
 //! Chạy migration SQLx và xác minh checksum lịch sử đã áp dụng, không chạy lại SQL đã loại bỏ.
 
 use std::borrow::Cow;
@@ -63,6 +63,6 @@ pub async fn run_migrations(pool: &MySqlPool) -> Result<(), MigrateError> {
             ..Migrator::DEFAULT
         };
     }
-    migrator.run(pool).await?;
+    super::recovery::run(pool, &migrator).await?;
     Ok(())
 }

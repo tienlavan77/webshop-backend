@@ -45,6 +45,9 @@ pub struct BootstrapArgs {
     /// Explicit MariaDB socket for site recovery; normally discovered automatically.
     #[arg(long, requires = "site")]
     pub socket: Option<PathBuf>,
+    /// Verify/install a locally packaged signed release before publishing it to GitHub.
+    #[arg(long)]
+    pub bundle: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +74,19 @@ fn asset<'a>(release: &'a Release, name: &str) -> Result<&'a str, AppError> {
         return Err(invalid(format!("Release must contain exactly one {name}")));
     }
     Ok(&found[0].url)
+}
+
+/// Read one bounded regular bundle asset without relaxing signature or archive verification.
+fn bundle_asset(directory: &Path, name: &str, limit: u64) -> Result<Vec<u8>, AppError> {
+    if Path::new(name).file_name().and_then(|n| n.to_str()) != Some(name) {
+        return Err(invalid("Invalid local bundle asset name"));
+    }
+    let path = directory.join(name);
+    let metadata = fs::symlink_metadata(&path)?;
+    if !metadata.is_file() || metadata.len() > limit {
+        return Err(invalid("Local bundle asset must be a bounded regular file"));
+    }
+    runtime::read_bounded(&path, limit)
 }
 
 /// Probe the signed CLI without configuration or database writes.
@@ -293,38 +309,47 @@ pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
         }
     }
     let client = runtime::client()?;
-    let selector = args
-        .version
-        .as_ref()
-        .map(|v| format!("tags/v{v}"))
-        .unwrap_or_else(|| "latest".into());
-    let mut bytes = Vec::new();
-    runtime::download(
-        &client,
-        &format!(
-            "https://api.github.com/repos/{}/releases/{selector}",
-            model::REPOSITORY
-        ),
-        2 * 1024 * 1024,
-        &mut bytes,
-    )
-    .await?;
-    let release: Release =
-        serde_json::from_slice(&bytes).map_err(|_| invalid("Invalid GitHub release response"))?;
-    if release.draft || release.prerelease {
-        return Err(invalid("Draft or prerelease is not allowed"));
-    }
     let name = format!("release-manifest-{}.json", model::target()?);
-    let mut metadata = Vec::new();
-    let mut signature = Vec::new();
-    runtime::download(&client, asset(&release, &name)?, 1024 * 1024, &mut metadata).await?;
-    runtime::download(
-        &client,
-        asset(&release, &format!("{name}.minisig"))?,
-        16384,
-        &mut signature,
-    )
-    .await?;
+    let (metadata, signature, release) = if let Some(bundle) = &args.bundle {
+        (
+            bundle_asset(bundle, &name, 1024 * 1024)?,
+            bundle_asset(bundle, &format!("{name}.minisig"), 16384)?,
+            None,
+        )
+    } else {
+        let selector = args
+            .version
+            .as_ref()
+            .map(|v| format!("tags/v{v}"))
+            .unwrap_or_else(|| "latest".into());
+        let mut bytes = Vec::new();
+        runtime::download(
+            &client,
+            &format!(
+                "https://api.github.com/repos/{}/releases/{selector}",
+                model::REPOSITORY
+            ),
+            2 * 1024 * 1024,
+            &mut bytes,
+        )
+        .await?;
+        let release: Release = serde_json::from_slice(&bytes)
+            .map_err(|_| invalid("Invalid GitHub release response"))?;
+        if release.draft || release.prerelease {
+            return Err(invalid("Draft or prerelease is not allowed"));
+        }
+        let mut metadata = Vec::new();
+        let mut signature = Vec::new();
+        runtime::download(&client, asset(&release, &name)?, 1024 * 1024, &mut metadata).await?;
+        runtime::download(
+            &client,
+            asset(&release, &format!("{name}.minisig"))?,
+            16384,
+            &mut signature,
+        )
+        .await?;
+        (metadata, signature, Some(release))
+    };
     let config = Config {
         install_root: args.install_root.clone(),
         public_key: args.public_key.clone(),
@@ -333,7 +358,9 @@ pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
         readiness_url: String::new(),
     };
     let manifest = runtime::verified_manifest(&config, &metadata, &signature)?;
-    if release.tag_name != format!("v{}", manifest.version)
+    if release
+        .as_ref()
+        .is_some_and(|release| release.tag_name != format!("v{}", manifest.version))
         || args
             .version
             .as_ref()
@@ -368,13 +395,33 @@ pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
     };
     let archive_path = temp.path().join("release.tar.gz");
     let mut file = File::create(&archive_path)?;
-    runtime::download(
-        &client,
-        asset(&release, &manifest.artifact.name)?,
-        manifest.artifact.size,
-        &mut file,
-    )
-    .await?;
+    if let Some(bundle) = &args.bundle {
+        let path = bundle.join(&manifest.artifact.name);
+        let metadata = fs::symlink_metadata(&path)?;
+        if !metadata.is_file() || metadata.len() != manifest.artifact.size {
+            return Err(invalid(
+                "Local bundle archive must be a regular file of the signed size",
+            ));
+        }
+        use std::io::Read;
+        std::io::copy(
+            &mut File::open(path)?.take(manifest.artifact.size + 1),
+            &mut file,
+        )?;
+    } else {
+        runtime::download(
+            &client,
+            asset(
+                release
+                    .as_ref()
+                    .ok_or_else(|| invalid("Missing release metadata"))?,
+                &manifest.artifact.name,
+            )?,
+            manifest.artifact.size,
+            &mut file,
+        )
+        .await?;
+    }
     file.sync_all()?;
     let payload = temp.path().join("payload");
     fs::create_dir(&payload)?;
@@ -468,6 +515,21 @@ pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Local staging cannot read a symlink, traversal name or oversized manifest as trusted metadata.
+    #[test]
+    fn offline_bundle_assets_keep_file_boundaries() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("manifest.json"), b"signed").unwrap();
+        assert_eq!(
+            bundle_asset(directory.path(), "manifest.json", 6).unwrap(),
+            b"signed"
+        );
+        assert!(bundle_asset(directory.path(), "manifest.json", 5).is_err());
+        assert!(bundle_asset(directory.path(), "../manifest.json", 100).is_err());
+        std::os::unix::fs::symlink("manifest.json", directory.path().join("link.json")).unwrap();
+        assert!(bundle_asset(directory.path(), "link.json", 100).is_err());
+    }
 
     /// Public-file normalization preserves secrets and rejects linked payload entries.
     #[test]
@@ -575,6 +637,19 @@ mod cli_tests {
             parsed.args.socket.as_deref(),
             Some(Path::new("/run/mariadbd/mysqld.sock"))
         );
+    }
+
+    /// An unpublished local bundle uses the ordinary check path without changing the pinned key.
+    #[test]
+    fn local_bundle_check_parses_without_trust_override() {
+        let parsed =
+            Cli::try_parse_from(["bootstrap", "--bundle", "/tmp/staging", "--check"]).unwrap();
+        assert_eq!(
+            parsed.args.bundle.as_deref(),
+            Some(Path::new("/tmp/staging"))
+        );
+        assert_eq!(parsed.args.public_key, model::RELEASE_PUBLIC_KEY);
+        assert!(parsed.args.check);
     }
     /// No root argument means cwd; shared-group approval is explicit and persisted.
     /// Không truyền root nghĩa là cwd; group dùng chung phải chấp thuận rõ và lưu lại.

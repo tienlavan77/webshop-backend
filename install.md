@@ -1,4 +1,4 @@
-# Cài binary Webshop trên VPS — v1.1.7
+# Cài binary Webshop trên VPS — v1.1.8
 
 Bộ cài dành cho Linux x86_64 GNU; không cần Rust/Cargo trên VPS. Kiểm tra yêu cầu
 glibc trong release manifest. Không dùng bộ cài v1.1.0 cho bản cài mới.
@@ -9,9 +9,9 @@ Chạy trong một thư mục trống trên VPS:
 
 ```bash
 curl --fail --location --output webshop-bootstrap \
-  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.7/webshop-bootstrap-v1.1.7-x86_64-unknown-linux-gnu
+  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.8/webshop-bootstrap-v1.1.8-x86_64-unknown-linux-gnu
 curl --fail --location --output SHA256SUMS \
-  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.7/SHA256SUMS
+  https://github.com/tienlavan77/webshop-backend/releases/download/v1.1.8/SHA256SUMS
 ```
 
 Kiểm tra SHA-256 bootstrap theo giá trị công bố trên trang Release trước khi cấp
@@ -22,9 +22,9 @@ nguồn tải rồi coi đó là bằng chứng tin cậy.
 Tên file cục bộ đã đổi thành `webshop-bootstrap`, nên dùng đúng dòng checksum:
 
 ```bash
-awk '$2 == "webshop-bootstrap-v1.1.7-x86_64-unknown-linux-gnu" {print $1 "  webshop-bootstrap"}' SHA256SUMS | sha256sum --check --strict
+awk '$2 == "webshop-bootstrap-v1.1.8-x86_64-unknown-linux-gnu" {print $1 "  webshop-bootstrap"}' SHA256SUMS | sha256sum --check --strict
 chmod +x webshop-bootstrap
-./webshop-bootstrap install --version 1.1.7 --check
+./webshop-bootstrap install --version 1.1.8 --check
 ```
 
 `--check` tải và kiểm tra manifest/chữ ký, archive, binary, glibc và version CLI;
@@ -43,7 +43,7 @@ root đăng nhập riêng. Không cần chown các thư mục cha về root.
 Ví dụ `/home/data` đã mount SSD và có quyền phù hợp:
 
 ```bash
-sudo ./webshop-bootstrap install --version 1.1.7 --install-root /home/data/webshop
+sudo ./webshop-bootstrap install --version 1.1.8 --install-root /home/data/webshop
 sudo ./webshop install --site shop-a --install-root /home/data/webshop
 ```
 
@@ -69,7 +69,7 @@ proxy và HTTPS không được tự tạo ở bước install.
 ## Tiếp tục khi gián đoạn
 
 ```bash
-sudo ./webshop-bootstrap install --version 1.1.7 --install-root /home/data/webshop --resume
+sudo ./webshop-bootstrap install --version 1.1.8 --install-root /home/data/webshop --resume
 sudo ./webshop install --site shop-a --install-root /home/data/webshop --resume
 ```
 
@@ -115,7 +115,7 @@ Tài liệu thiết kế: [docs/install-binary.md](docs/install-binary.md).
 Ví dụ được hỗ trợ khi user `tienlavan` gọi sudo:
 
 ```bash
-sudo ./webshop-bootstrap install --version 1.1.7 \
+sudo ./webshop-bootstrap install --version 1.1.8 \
   --install-root /home/data/sites/rustapps/shopbackend
 sudo ./webshop install --site shop-a \
   --install-root /home/data/sites/rustapps/shopbackend
@@ -131,7 +131,7 @@ hoặc đổi ACL các thư mục cha. Backend vẫn chạy bằng user dịch v
 
 ```bash
 cd /home/data/sites/rustapps/shopbackend
-sudo ./webshop-bootstrap install --version 1.1.7 --allow-shared-group
+sudo ./webshop-bootstrap install --version 1.1.8 --allow-shared-group
 sudo ./webshop install --site shop-a
 ```
 
@@ -207,7 +207,7 @@ Không khẳng định đã xác định nguyên nhân VPS không ghi hoàn tấ
 Nếu site đã ở phase `granted` hoặc cài bị gián đoạn, dùng bootstrap mới:
 
 ```bash
-sudo ./webshop-bootstrap install --version 1.1.7 --resume --site print --allow-shared-group
+sudo ./webshop-bootstrap install --version 1.1.8 --resume --site print --allow-shared-group
 ```
 
 Bootstrap tải/xác minh helper đã ký và chạy installer mới trong thư mục tạm,
@@ -216,3 +216,38 @@ mới hơn bản đang cài và toàn bộ migration inventory trùng nhau. Read
 tra server hiện hành. Nếu phiên bản helper bằng bản đang cài thì tiếp tục theo
 luồng install thông thường. Có thể truyền `--socket PATH` nếu cần. Không xóa
 site hoặc database. Bản cài hoàn chỉnh vẫn nâng cấp bằng `webshop update`.
+
+## v1.1.8: kiểm thử gói trước phát hành và phục hồi từng bước
+
+Runner MariaDB mới không bọc DDL bằng transaction giả định rollback được.
+Nó giữ advisory lock SQLx trên connection riêng, bật autocommit tường minh,
+ghi dirty history trước DDL, kiểm tra schema từng bước rồi ghi hoàn tất.
+SQL/checksum migration cũ được giữ nguyên; catalog bước thực thi được compile
+vào binary đã ký và gắn với checksum SHA-384 của từng migration gốc.
+
+Catalog bao phủ 51 migration hiện có, không chỉ các mã lỗi đã gặp. Khi resume,
+runner so sánh toàn bộ SHOW CREATE TABLE (chỉ bỏ bộ đếm AUTO_INCREMENT động)
+với checkpoint trước/sau các bước. Nó bỏ qua tiền tố đã hoàn tất của từng bảng,
+chạy tiếp bước thiếu, rồi xác minh. Điều này xử lý cả trường hợp migration
+03300 mới cập nhật user_profiles nhưng chưa xong user_addresses. Dữ liệu user
+không bị xóa; schema khác dự kiến, checksum khác, trigger riêng hoặc history
+không phù hợp sẽ bị chặn. Không đảm bảo tự sửa mọi schema tùy chỉnh hay mọi lỗi
+MariaDB. Kiểu biểu diễn schema không tương thích cũng bị chặn để tránh đoán.
+
+Các seed role/permission hiện có được review riêng là upsert lặp lại an toàn;
+DML mới phải có review/checkpoint plan trước khi được runner chấp nhận.
+
+Nhà phát hành kiểm tra gói đã ký ở local trước khi upload:
+
+```bash
+./target/release/webshop-bootstrap install --bundle releases/dist/v1.1.8 --version 1.1.8 --check
+python3 releases/preflight.py --bundle releases/dist/v1.1.8
+```
+
+Preflight tạo MariaDB/socket/schema riêng trong /tmp, thử cài mới blog/shop,
+gián đoạn từng checkpoint, resume, checksum sai/schema lệch, kiểm tra dữ liệu
+mẫu và chạy đúng binary bootstrap trong gói. Nó thử cả manifest, chữ ký và
+archive bị sửa. Báo cáo JSON ghi hash của artifact đã thử. GitHub workflow chỉ
+upload khi gate này qua. Không dùng database thật; không cần sửa lịch sử SQL
+bằng tay. Root/systemd cài đầy đủ vẫn cần nghiệm thu trên VPS staging riêng;
+preflight không giả nhận đã kiểm thử phần đó.

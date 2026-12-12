@@ -52,6 +52,12 @@ jobs:
           cargo build --release --locked --bin webshop --bin webshop-server --bin webshop-bootstrap
           cargo build --locked --example release_sign
           python3 releases/package.py --key "$RUNNER_TEMP/release.raw" --public-key "$RUNNER_TEMP/release.pub"
+      - name: Install disposable database test tools
+        run: sudo apt-get update && sudo apt-get install -y mariadb-server
+      - name: Test the signed bootstrap and migration recovery before upload
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: python3 releases/preflight.py --bundle "releases/dist/$RELEASE_TAG"
       - name: Upload release for review
         env:
           GH_TOKEN: ${{ github.token }}

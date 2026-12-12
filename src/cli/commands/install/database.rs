@@ -325,49 +325,6 @@ mod tests {
                 panic!("{profile:?}: {error:?}");
             }
             migrate(&pool, profile).await.unwrap();
-            sqlx::query("UPDATE _sqlx_migrations SET success=FALSE WHERE version IN (20261215002100,20261215003200)")
-                .execute(&pool).await.unwrap();
-            migrate(&pool, profile)
-                .await
-                .expect("completed DDL must recover automatically");
-            let dirty: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE success=FALSE")
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
-            assert_eq!(dirty, 0);
-            sqlx::query("UPDATE _sqlx_migrations SET success=FALSE,checksum=X'00' WHERE version=20261215003200")
-                .execute(&pool).await.unwrap();
-            assert!(
-                migrate(&pool, profile).await.is_err(),
-                "checksum mismatch must not recover"
-            );
-            let checksum = profile::migrator(profile)
-                .iter()
-                .find(|m| m.version == 20261215003200 && m.migration_type.is_up_migration())
-                .unwrap()
-                .checksum
-                .to_vec();
-            sqlx::query("UPDATE _sqlx_migrations SET checksum=? WHERE version=20261215003200")
-                .bind(checksum)
-                .execute(&pool)
-                .await
-                .unwrap();
-            sqlx::raw_sql("ALTER TABLE media_metadata DROP INDEX idx_media_checksum")
-                .execute(&pool)
-                .await
-                .unwrap();
-            assert!(
-                migrate(&pool, profile).await.is_err(),
-                "partial DDL must stay dirty"
-            );
-            let success: bool = sqlx::query_scalar(
-                "SELECT success FROM _sqlx_migrations WHERE version=20261215003200",
-            )
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            assert!(!success);
             pool.close().await;
             sqlx::query(&format!("DROP DATABASE `{name}`"))
                 .execute(&admin)
