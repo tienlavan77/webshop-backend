@@ -392,3 +392,19 @@ webshop --version
 Lệnh này cài bản CLI hiện tại vào `~/.local/bin/webshop`. Bản production dùng
 alias do install/update quản lý; không dùng `install-bin` để ghi đè alias
 `/usr/local/bin/webshop`.
+
+Đăng ký lệnh production cho bản cài sẵn (chạy tại root bản cài sau khi update):
+
+```bash
+sudo ./current/bin/webshop install-bin --system
+hash -r
+webshop --version
+sudo webshop update --check
+```
+
+Có thể chỉ rõ `--install-root /duong/dan/ban-cai`. `--system` yêu cầu sudo,
+xác minh chữ ký và hash hai binary hiện hành, dùng khóa thao tác chung và không
+nhận `--force`. Không sao chép `.env` hay thay đổi database/service.
+Alias luôn trỏ `<install-root>/current/bin/webshop`, nên đi theo cả update và
+rollback. `update` tìm cấu hình cạnh bản cài nếu cwd không có `update.toml`;
+`--config /duong/dan/update.toml` vẫn dùng được để chọn tường minh.

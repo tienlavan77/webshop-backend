@@ -331,67 +331,14 @@ pub(crate) fn switch(config: &Config, name: &str, destination: &Path) -> Result<
     }
 }
 
-/// Synchronize the stable `webshop` command with the verified current release.
-/// Cập nhật alias lệnh `webshop` theo release hiện hành đã xác minh.
-pub(crate) fn sync_cli_alias(config: &Config, current: &Path) -> Result<(), AppError> {
-    #[cfg(unix)]
-    {
-        let target = current.join("bin/webshop");
-        let expected_root = fs::canonicalize(&config.install_root)?;
-        let releases = fs::canonicalize(expected_root.join("releases"))?;
-        let resolved_current = fs::canonicalize(current)?;
-        if resolved_current.parent() != Some(releases.as_path()) {
-            return Err(invalid(
-                "CLI alias target escapes the installation releases directory",
-            ));
-        }
-        // Unit activation fixtures model pointers only; production releases always contain the binary.
-        if !target.is_file() {
-            return Ok(());
-        }
-        trusted_path(&target)?;
-        let alias = PathBuf::from("/usr/local/bin/webshop");
-        let parent = alias
-            .parent()
-            .ok_or_else(|| invalid("Missing CLI alias parent"))?;
-        if !parent.is_dir() {
-            return Err(invalid(
-                "/usr/local/bin is missing; cannot install webshop command",
-            ));
-        }
-        if let Ok(metadata) = fs::symlink_metadata(&alias) {
-            if metadata.file_type().is_symlink() {
-                let existing = fs::canonicalize(&alias)
-                    .map_err(|_| invalid("Existing webshop alias is broken"))?;
-                let belongs_to_install = existing.file_name().is_some_and(|name| name == "webshop")
-                    && existing
-                        .parent()
-                        .and_then(Path::parent)
-                        .and_then(Path::parent)
-                        == Some(releases.as_path());
-                if !belongs_to_install {
-                    return Err(invalid(
-                        "Existing /usr/local/bin/webshop belongs to another installation",
-                    ));
-                }
-            } else {
-                return Err(invalid("Existing /usr/local/bin/webshop is not a symlink"));
-            }
-        }
-        let temporary = parent.join(format!(".webshop-{}", uuid::Uuid::new_v4()));
-        std::os::unix::fs::symlink(&target, &temporary)?;
-        if let Err(error) = fs::rename(&temporary, &alias) {
-            let _ = fs::remove_file(&temporary);
-            return Err(error.into());
-        }
-        File::open(parent)?.sync_all()?;
-        Ok(())
+/// Register the stable command after activation; unit pointer fixtures have no executables.
+/// Đăng ký lệnh sau activation; fixture con trỏ trong unit test không chứa binary.
+pub(crate) fn sync_cli_alias(config: &Config, _current: &Path) -> Result<(), AppError> {
+    #[cfg(test)]
+    if !_current.join("bin/webshop").is_file() {
+        return Ok(());
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (config, current);
-        Err(invalid("Unix required"))
-    }
+    crate::cli::commands::install_bin::sync_system_alias(&config.install_root)
 }
 
 /// Execute systemctl without a shell or an inherited search path.

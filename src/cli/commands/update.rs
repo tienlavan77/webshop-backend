@@ -33,6 +33,13 @@ pub struct UpdateArgs {
 }
 
 /// Run the updater with shared application errors. / Chạy updater dùng AppError chung.
-pub async fn execute(args: UpdateArgs) -> Result<(), AppError> {
+pub async fn execute(mut args: UpdateArgs) -> Result<(), AppError> {
+    if args.config == std::path::Path::new("update.toml") && !args.config.exists() {
+        if let Some(root) =
+            super::install_bin::release_install_root(&std::env::current_exe()?.canonicalize()?)
+        {
+            args.config = root.join("update.toml");
+        }
+    }
     runtime::execute(args).await
 }

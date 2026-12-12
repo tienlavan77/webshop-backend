@@ -23,11 +23,17 @@ pub enum CliCommand {
         command: Option<MigrateCommand>,
     },
 
-    /// Install this executable in the current user's ~/.local/bin.
+    /// Register a user binary or the production command. / Đăng ký binary user hoặc production.
     InstallBin {
         /// Replace an existing installation.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "system")]
         force: bool,
+        /// Register /usr/local/bin/webshop against the signed current release (sudo required).
+        #[arg(long)]
+        system: bool,
+        /// Installation root; otherwise infer it from the running release binary.
+        #[arg(long, requires = "system")]
+        install_root: Option<std::path::PathBuf>,
     },
 
     /// Install one website and its isolated database. / Cài một website với database riêng.
@@ -84,6 +90,36 @@ pub fn parse() -> Cli {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Parse production registration without allowing force to overwrite another installation.
+    /// Phân tích đăng ký production và chặn force ghi đè bản cài khác.
+    #[test]
+    fn parse_system_bin_registration() {
+        assert!(matches!(
+            Cli::try_parse_from(["webshop", "install-bin", "--system"])
+                .unwrap()
+                .command,
+            Some(CliCommand::InstallBin {
+                system: true,
+                force: false,
+                ..
+            })
+        ));
+        assert!(Cli::try_parse_from(["webshop", "install-bin", "--system", "--force"]).is_err());
+        assert!(
+            Cli::try_parse_from(["webshop", "install-bin", "--install-root", "/tmp/site"]).is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "webshop",
+                "install-bin",
+                "--system",
+                "--install-root",
+                "/tmp/site"
+            ])
+            .is_ok()
+        );
+    }
 
     /// Parse update modes and reject ambiguous update actions.
     /// Phân tích chế độ update và chặn thao tác cập nhật mâu thuẫn.

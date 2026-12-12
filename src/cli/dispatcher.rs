@@ -46,9 +46,15 @@ pub async fn dispatch(command: CliCommand) {
             }
         }
 
-        CliCommand::InstallBin { force } => {
-            if let Err(error) = crate::cli::commands::install_bin::execute(force) {
-                eprintln!("Binary installation failed: {error}");
+        CliCommand::InstallBin {
+            force,
+            system,
+            install_root,
+        } => {
+            if let Err(error) =
+                crate::cli::commands::install_bin::execute(force, system, install_root)
+            {
+                eprintln!("Binary installation failed: {error:?}");
                 std::process::exit(1);
             }
         }
