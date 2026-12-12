@@ -12,6 +12,9 @@ mod order_money;
 mod order_source;
 pub mod orders;
 pub mod payments;
+mod product_details;
+#[cfg(test)]
+mod product_details_tests;
 pub mod products;
 pub mod refunds;
 pub mod seo;
@@ -136,6 +139,9 @@ impl MigrationOrchestrator {
             let mut report = users::import_users(source, &self.target, false).await?;
             report.module = module.as_str().into();
             return Ok(report);
+        }
+        if module == MigrationModule::Products {
+            return products::import_products(source, &self.target, false).await;
         }
         if module == MigrationModule::Attributes {
             return attributes::import_attributes(source, &self.target, false).await;

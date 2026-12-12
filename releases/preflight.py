@@ -67,6 +67,10 @@ def main():
                 run(["cargo", "test", "--locked", "--lib", "infrastructure::database::", "--", "--skip", "disposable_"])
                 run(["cargo", "test", "--locked", "--lib", "disposable_", "--", "--ignored", "--nocapture",
                      "--skip", "disposable_install_blog_shop", "--test-threads=1"], env=environment)
+                run(["python3", "scripts/api_contract.py", "--check"])
+                with tempfile.TemporaryDirectory(prefix="webshop-api-media-") as uploads:
+                    api_environment = dict(environment, UPLOADS_DIR=uploads)
+                    run(["cargo", "test", "--locked", "--test", "api_crud", "--", "--ignored", "--nocapture"], env=api_environment)
                 generated = directory / "schema-checkpoints.json"
                 run(["python3", "scripts/migration_catalog.py", "--socket", str(socket), "--output", str(generated)])
                 if generated.read_bytes() != Path("migration-history/schema-checkpoints.json").read_bytes():

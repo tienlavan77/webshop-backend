@@ -23,7 +23,23 @@ pub async fn dispatch(command: CliCommand) {
             println!("Server command is not implemented yet.");
         }
 
-        CliCommand::Migrate => {
+        CliCommand::Migrate {
+            command: Some(crate::cli::command::MigrateCommand::Add(args)),
+        } => {
+            if let Err(error) = crate::cli::commands::migration_config::execute(args).await {
+                eprintln!("Migration source configuration failed: {error:?}");
+                std::process::exit(1);
+            }
+        }
+        CliCommand::Migrate {
+            command: Some(crate::cli::command::MigrateCommand::All(args)),
+        } => {
+            if let Err(error) = crate::cli::commands::migration_all::execute(args).await {
+                eprintln!("Migration all failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        CliCommand::Migrate { command: None } => {
             if let Err(error) = crate::cli::commands::migrate::execute().await {
                 eprintln!("Migration failed: {error}");
                 std::process::exit(1);
@@ -48,6 +64,7 @@ pub async fn dispatch(command: CliCommand) {
             crate::cli::commands::version::execute();
         }
         CliCommand::Wp {
+            location,
             module,
             confirm,
             host,
@@ -57,7 +74,7 @@ pub async fn dispatch(command: CliCommand) {
             prefix,
         } => {
             if let Err(error) = crate::cli::commands::wordpress_migration::execute(
-                host, port, database, user, prefix, module, confirm,
+                location, host, port, database, user, prefix, module, confirm,
             )
             .await
             {

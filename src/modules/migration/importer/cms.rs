@@ -96,7 +96,7 @@ fn thumbnail(values: &[Option<String>]) -> Result<Option<u64>, String> {
 
 /// Hash exact excerpt/body and estimate reading at 200 whitespace-delimited words/minute.
 /// Hash chính xác excerpt/body; ước tính đọc 200 từ cách nhau bằng khoảng trắng mỗi phút.
-fn content_metrics(excerpt: &str, body: &str) -> Result<(String, u32, u32), String> {
+pub(super) fn content_metrics(excerpt: &str, body: &str) -> Result<(String, u32, u32), String> {
     let html = Html::parse_fragment(body);
     let mut text = String::new();
     for node in html.tree.nodes() {

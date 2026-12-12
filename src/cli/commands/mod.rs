@@ -10,3 +10,7 @@ pub mod status;
 pub mod update;
 pub mod version;
 pub mod wordpress_migration;
+
+pub mod migration_config;
+
+pub mod migration_all;

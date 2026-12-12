@@ -17,8 +17,11 @@ pub enum CliCommand {
     /// Start the HTTP server.
     Server,
 
-    /// Run pending database migrations.
-    Migrate,
+    /// Run schema migrations or configure/import a WordPress source.
+    Migrate {
+        #[command(subcommand)]
+        command: Option<MigrateCommand>,
+    },
 
     /// Install this executable in the current user's ~/.local/bin.
     InstallBin {
@@ -43,6 +46,8 @@ pub enum CliCommand {
     /// Chạy các lệnh migration dữ liệu WordPress.
     #[command(name = "wp")]
     Wp {
+        #[command(flatten)]
+        location: crate::cli::commands::migration_config::ConfigLocation,
         /// Run a migration preflight for one module.
         #[arg(long)]
         module: String,
@@ -60,6 +65,15 @@ pub enum CliCommand {
         #[arg(long)]
         prefix: Option<String>,
     },
+}
+
+/// Schema migration remains the default; subcommands configure or import WordPress data.
+/// Giữ migrate tạo schema; migrate add chỉ lưu kết nối nguồn.
+#[derive(Debug, Subcommand)]
+pub enum MigrateCommand {
+    /// Inspect WordPress tables and run supported importers in dependency order.
+    All(crate::cli::commands::migration_all::AllArgs),
+    Add(crate::cli::commands::migration_config::AddSourceArgs),
 }
 
 /// Parse command-line arguments.
@@ -141,7 +155,10 @@ mod tests {
     fn parse_migrate_command() {
         let cli = Cli::try_parse_from(["webshop", "migrate"]).unwrap();
 
-        assert!(matches!(cli.command, Some(CliCommand::Migrate)));
+        assert!(matches!(
+            cli.command,
+            Some(CliCommand::Migrate { command: None })
+        ));
     }
 
     #[test]

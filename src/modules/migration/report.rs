@@ -15,6 +15,20 @@ pub struct MigrationReport {
     pub skipped: u64,
     pub errors: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub products_pending: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_meta_checked: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_meta_pending: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_meta_inserted: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_contents_pending: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_contents_written: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_dependencies_pending: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub seo: Option<super::importer::seo::SeoReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order_warnings: Option<Vec<String>>,

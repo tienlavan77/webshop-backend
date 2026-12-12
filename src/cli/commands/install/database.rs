@@ -487,7 +487,7 @@ mod tests {
             let result: serde_json::Value = response.json().await.unwrap();
             let token = result["access_token"].as_str().expect("JWT response");
             let response = client
-                .get(format!("http://127.0.0.1:{http_port}/api/admin/example"))
+                .get(format!("http://127.0.0.1:{http_port}/api/admin/users"))
                 .bearer_auth(token)
                 .send()
                 .await

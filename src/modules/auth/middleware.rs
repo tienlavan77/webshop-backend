@@ -1,6 +1,7 @@
+//! JWT authentication loads current account state and roles and returns the shared AppError contract.
 use axum::{
     extract::State,
-    http::{Request, StatusCode, header::AUTHORIZATION},
+    http::{Request, header::AUTHORIZATION},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -8,7 +9,7 @@ use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use serde::Deserialize;
 use sqlx::MySqlPool;
 
-use crate::{app_state::AppState, config::AuthSettings};
+use crate::{app_state::AppState, config::AuthSettings, shared::error::AppError};
 
 /// Thông tin xác thực của user được gắn vào request.
 /// Authenticated user information attached to the request.
@@ -50,13 +51,14 @@ pub async fn authenticate_with_app_state(
     authenticate_inner(state.db, state.auth.settings().clone(), request, next).await
 }
 
+/// Verify JWT claims and reload a currently active identity before forwarding the request.
 async fn authenticate_inner(
     pool: MySqlPool,
     settings: AuthSettings,
     mut request: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
-    let unauthorized = || StatusCode::UNAUTHORIZED.into_response();
+    let unauthorized = || AppError::Unauthorized.into_response();
 
     // 1. Đọc Authorization header.
     // Read the Authorization header.
@@ -110,6 +112,7 @@ async fn authenticate_inner(
         FROM users
         WHERE id = ?
           AND is_active = 1
+          AND account_status = 'active'
         LIMIT 1
         "#,
     )
@@ -121,7 +124,10 @@ async fn authenticate_inner(
         Ok(None) => return unauthorized(),
         Err(error) => {
             tracing::error!("Could not authenticate user: {error}");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            return AppError::InternalServerError(
+                "Authentication database operation failed".into(),
+            )
+            .into_response();
         }
     };
 
@@ -143,7 +149,10 @@ async fn authenticate_inner(
         Ok(roles) => roles,
         Err(error) => {
             tracing::error!("Could not load user roles: {error}");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            return AppError::InternalServerError(
+                "Authentication database operation failed".into(),
+            )
+            .into_response();
         }
     };
 
@@ -168,12 +177,10 @@ pub async fn require_role(
     request: axum::http::Request<axum::body::Body>,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    use axum::http::StatusCode;
-
     // User chưa được Authentication Middleware xác thực.
     // User has not been authenticated by the Authentication Middleware.
     let Some(user) = request.extensions().get::<AuthenticatedUser>() else {
-        return StatusCode::UNAUTHORIZED.into_response();
+        return AppError::Unauthorized.into_response();
     };
 
     // Kiểm tra role từ dữ liệu đã load trong database.
@@ -184,7 +191,7 @@ pub async fn require_role(
         .any(|role| role.eq_ignore_ascii_case(&required_role));
 
     if !has_role {
-        return StatusCode::FORBIDDEN.into_response();
+        return AppError::Forbidden.into_response();
     }
 
     next.run(request).await

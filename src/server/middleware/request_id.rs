@@ -1,3 +1,4 @@
+//! Request identifiers enrich shared API errors without retaining a stale response Content-Length.
 use axum::{
     body::{Body, to_bytes},
     http::{HeaderName, HeaderValue, Request, header::CONTENT_TYPE},
@@ -54,7 +55,7 @@ pub async fn request_id_middleware(mut request: Request<Body>, next: Next) -> Re
 
     // Tách response thành header và body.
     // Split the response into headers and body.
-    let (parts, body) = response.into_parts();
+    let (mut parts, body) = response.into_parts();
 
     // Đọc nội dung body.
     // Read the response body.
@@ -90,5 +91,6 @@ pub async fn request_id_middleware(mut request: Request<Body>, next: Next) -> Re
         }
     };
 
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
     Response::from_parts(parts, updated_body)
 }

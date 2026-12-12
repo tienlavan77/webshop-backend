@@ -8,7 +8,7 @@ product_variants  = biến thể và giá cơ bản
 product_meta      = cấu hình phụ, kích thước và ảnh của sản phẩm hoặc biến thể
 ```
 
-Tài liệu chỉ là kế hoạch; chưa thay đổi migration hoặc importer hiện tại.
+Tài liệu ghi thiết kế đích. Xem mục cập nhật triển khai cuối file để phân biệt phần đã có code và phần còn lại.
 
 ## 1. Nguồn WooCommerce
 
@@ -424,3 +424,26 @@ Nếu `product_variation.post_parent` không trỏ tới một `shop_posts` có
 Variation đó được `skipped`, report `variants_orphaned` tăng, và không ghi target
 hoặc mapping. Variation có parent product hợp lệ nhưng parent chưa được migrate
 thì vẫn dừng với lỗi thiếu mapping; cần chạy `products` thành công trước `variants`.
+
+
+## Cập nhật triển khai importer product_meta và body/excerpt
+
+`webshop wp --module products` và `webshop migrate all` dùng cùng importer products.
+
+- Bổ sung `post_excerpt` → `contents.excerpt`, `post_content` → `contents.body`, `entity_type=product`, relation_id lấy từ mapping sản phẩm. Giữ nguyên HTML/Unicode, không import revision, tạo hash/số từ/thời gian đọc theo cùng công thức CMS.
+- Gom metadata được duyệt vào một dòng `product_meta` cho sản phẩm cha: thuế, số đo/đơn vị từ options, rating/review count, upsell/cross-sell, category/tag, ảnh đại diện/gallery.
+- Tất cả ID liên kết đều resolve mapping theo source identity và kiểm tra target tồn tại; ghi thêm term_assignments/product_images. Không dùng ID nguồn trực tiếp.
+- Hai lượt: core products trước, supplemental sau để upsell/cross-sell trỏ tới sản phẩm có ID nguồn lớn hơn vẫn resolve được trong cùng transaction.
+- Giữ fingerprint core cũ để chạy lại các sản phẩm đã import. Mapping supplemental riêng `product_details_v1` bảo vệ body/metadata nguồn. Không sửa checksum migration đã áp dụng.
+- Chỉ bổ sung dữ liệu thiếu hoặc chấp nhận dữ liệu đã khớp và có provenance đúng. Target content/metadata khác nguồn hoặc source thay đổi sau lần bổ sung đầu tiên thì conflict, không overwrite. Lỗi cuối run rollback cả core và supplemental.
+- Preflight không INSERT/UPDATE: đếm products_pending, product_meta_pending, product_contents_pending và product_dependencies_pending. Sản phẩm mới phụ thuộc nhau chưa có ID đích được báo pending; confirm resolve lại sau lượt core.
+- `--confirm` báo product_meta_inserted/product_contents_written. Sản phẩm cũ có thể báo existing nhưng các bộ đếm supplemental vẫn tăng vì được bổ sung metadata/content.
+
+Phạm vi đợt này là metadata/nội dung **sản phẩm cha**. Metadata override riêng variation, toàn bộ chính sách product_type/visibility, lịch giảm giá/giá chuyên biệt và inventory không được coi đã hoàn tất bởi thay đổi này.
+
+```bash
+./target/debug/webshop wp --module products
+./target/debug/webshop wp --module products --confirm
+```
+
+Không cần xóa sản phẩm đã import. Cần chạy media và taxonomy trước nếu sản phẩm tham chiếu ảnh/category/tag.

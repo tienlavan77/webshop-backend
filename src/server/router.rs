@@ -6,7 +6,10 @@ use axum::{Router, http::StatusCode, middleware, routing::get};
 use crate::{
     app_state::AppState,
     modules::auth::middleware::{authenticate_with_app_state, require_role},
-    modules::{auth, catalog, commerce, health, inventory, platform, variants},
+    modules::{
+        accounts, attributes, auth, catalog, cms, comments, health, media, migration_api, orders,
+        seo, settings, taxonomy,
+    },
     server::middleware::request_id::request_id_middleware,
 };
 
@@ -26,16 +29,26 @@ pub fn create_router_for_profile(
     profile: crate::infrastructure::database::profile::SiteProfile,
 ) -> Router {
     let mut router = Router::<AppState>::new()
+        .route("/api/openapi.json", get(super::openapi::document))
         .merge(health::routes())
         .merge(auth::routes())
-        .merge(create_admin_router(state.clone()));
+        .merge(accounts::routes(state.clone()))
+        .merge(cms::routes(state.clone()))
+        .merge(comments::routes(state.clone()))
+        .merge(taxonomy::routes(state.clone()))
+        .merge(settings::routes(state.clone()))
+        .merge(media::routes(state.clone()))
+        .merge(seo::routes(state.clone()))
+        .merge(migration_api::routes(state.clone()));
+    if cfg!(debug_assertions) {
+        router = router.merge(create_admin_router(state.clone()));
+    }
     if profile == crate::infrastructure::database::profile::SiteProfile::Shop {
         router = router
             .merge(catalog::routes(state.clone()))
-            .merge(commerce::routes(state.clone()))
-            .merge(inventory::routes(state.clone()))
-            .merge(variants::routes(state.clone()))
-            .merge(platform::routes(state.clone()));
+            .merge(orders::routes(state.clone()))
+            .merge(taxonomy::shop_routes(state.clone()))
+            .merge(attributes::routes(state.clone()));
     }
     router
         // Apply request ID middleware.
