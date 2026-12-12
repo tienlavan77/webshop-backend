@@ -869,5 +869,24 @@
         "repeatable": false
       }
     ]
+  },
+  "20261215004000": {
+    "checksum": "8995d62223e0c97f58246abcf429ab0dee46c4dae08190d87a44bec492382a79e413009baca86385df452c02c8cbd718",
+    "steps": [
+      {
+        "table": "users",
+        "sql": "ALTER TABLE users DROP INDEX uq_users_email",
+        "before": "CREATE TABLE `users` (\n  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,\n  `username` varchar(100) NOT NULL,\n  `email` varchar(191) NOT NULL,\n  `password_hash` varchar(255) NOT NULL,\n  `is_active` tinyint(1) NOT NULL DEFAULT 1,\n  `account_status` varchar(30) NOT NULL DEFAULT 'active',\n  `created_at` timestamp(6) NOT NULL DEFAULT current_timestamp(6),\n  `updated_at` timestamp(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `uq_users_username` (`username`),\n  UNIQUE KEY `uq_users_email` (`email`),\n  CONSTRAINT `chk_users_status` CHECK (`account_status` in ('active','blocked','pending','deleted'))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+        "after": "CREATE TABLE `users` (\n  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,\n  `username` varchar(100) NOT NULL,\n  `email` varchar(191) NOT NULL,\n  `password_hash` varchar(255) NOT NULL,\n  `is_active` tinyint(1) NOT NULL DEFAULT 1,\n  `account_status` varchar(30) NOT NULL DEFAULT 'active',\n  `created_at` timestamp(6) NOT NULL DEFAULT current_timestamp(6),\n  `updated_at` timestamp(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `uq_users_username` (`username`),\n  CONSTRAINT `chk_users_status` CHECK (`account_status` in ('active','blocked','pending','deleted'))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+        "repeatable": false
+      },
+      {
+        "table": "users",
+        "sql": "ALTER TABLE users ADD KEY idx_users_email (email)",
+        "before": "CREATE TABLE `users` (\n  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,\n  `username` varchar(100) NOT NULL,\n  `email` varchar(191) NOT NULL,\n  `password_hash` varchar(255) NOT NULL,\n  `is_active` tinyint(1) NOT NULL DEFAULT 1,\n  `account_status` varchar(30) NOT NULL DEFAULT 'active',\n  `created_at` timestamp(6) NOT NULL DEFAULT current_timestamp(6),\n  `updated_at` timestamp(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `uq_users_username` (`username`),\n  CONSTRAINT `chk_users_status` CHECK (`account_status` in ('active','blocked','pending','deleted'))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+        "after": "CREATE TABLE `users` (\n  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,\n  `username` varchar(100) NOT NULL,\n  `email` varchar(191) NOT NULL,\n  `password_hash` varchar(255) NOT NULL,\n  `is_active` tinyint(1) NOT NULL DEFAULT 1,\n  `account_status` varchar(30) NOT NULL DEFAULT 'active',\n  `created_at` timestamp(6) NOT NULL DEFAULT current_timestamp(6),\n  `updated_at` timestamp(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `uq_users_username` (`username`),\n  KEY `idx_users_email` (`email`),\n  CONSTRAINT `chk_users_status` CHECK (`account_status` in ('active','blocked','pending','deleted'))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+        "repeatable": false
+      }
+    ]
   }
 }
