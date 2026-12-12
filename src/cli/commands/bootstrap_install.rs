@@ -39,6 +39,12 @@ pub struct BootstrapArgs {
     /// Tin cậy group có quyền ghi dùng chung của user gọi sudo (gồm mọi thành viên).
     #[arg(long)]
     pub allow_shared_group: bool,
+    /// Download a signed installer helper to resume this site without switching current.
+    #[arg(long, requires = "resume")]
+    pub site: Option<String>,
+    /// Explicit MariaDB socket for site recovery; normally discovered automatically.
+    #[arg(long, requires = "site")]
+    pub socket: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -239,6 +245,16 @@ pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
         public_key: args.public_key.clone(),
         accepted_shared_group,
     };
+    if let Some(site) = &args.site {
+        deployment::validate_identifier(site, 24, true)?;
+        let existing = Deployment::load(&args.install_root.join("bootstrap.toml"))?;
+        if existing.install_root != deploy.install_root || existing.public_key != deploy.public_key
+        {
+            return Err(invalid(
+                "Site resume must use the existing installation root and signing key",
+            ));
+        }
+    }
     if !args.check {
         let parent = args
             .install_root
@@ -253,7 +269,7 @@ pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
                 ));
             }
             let sites = args.install_root.join("sites");
-            if sites.exists() && fs::read_dir(sites)?.next().is_some() {
+            if args.site.is_none() && sites.exists() && fs::read_dir(sites)?.next().is_some() {
                 return Err(invalid(
                     "Bootstrap cannot replace an installation containing sites; use update",
                 ));
@@ -326,7 +342,7 @@ pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
         return Err(invalid("Signed version does not match selected tag"));
     }
     runtime::verify_glibc(&manifest).await?;
-    let _lock = if args.check {
+    let _lock = if args.check || args.site.is_some() {
         None
     } else {
         use std::os::unix::fs::{MetadataExt, chown};
@@ -370,6 +386,32 @@ pub async fn execute(mut args: BootstrapArgs) -> Result<(), AppError> {
         println!(
             "Bootstrap check passed: signed manifest, archive, binaries, glibc and CLI version verified. No installation changed."
         );
+        return Ok(());
+    }
+    if let Some(site) = &args.site {
+        deployment::write(&payload.join("release-manifest.json"), &metadata, 0o644)?;
+        deployment::write(
+            &payload.join("release-manifest.json.minisig"),
+            &signature,
+            0o644,
+        )?;
+        let mut helper = tokio::process::Command::new(payload.join("bin/webshop"));
+        helper
+            .arg("install")
+            .arg("--site")
+            .arg(site)
+            .arg("--resume")
+            .arg("--install-root")
+            .arg(&args.install_root);
+        if let Some(socket) = &args.socket {
+            helper.arg("--socket").arg(socket);
+        }
+        let status = helper.status().await?;
+        if !status.success() {
+            return Err(invalid(
+                "Site resume helper failed; see the specific error above. Existing release and site data were preserved.",
+            ));
+        }
         return Ok(());
     }
     for name in ["sites", "releases", "shared", "backups"] {
@@ -514,6 +556,25 @@ mod cli_tests {
     struct Cli {
         #[command(flatten)]
         args: BootstrapArgs,
+    }
+    /// Site repair is explicit, requires resume and accepts an optional socket override.
+    #[test]
+    fn site_resume_requires_resume_mode() {
+        assert!(Cli::try_parse_from(["bootstrap", "--site", "print"]).is_err());
+        let parsed = Cli::try_parse_from([
+            "bootstrap",
+            "--resume",
+            "--site",
+            "print",
+            "--socket",
+            "/run/mariadbd/mysqld.sock",
+        ])
+        .unwrap();
+        assert_eq!(parsed.args.site.as_deref(), Some("print"));
+        assert_eq!(
+            parsed.args.socket.as_deref(),
+            Some(Path::new("/run/mariadbd/mysqld.sock"))
+        );
     }
     /// No root argument means cwd; shared-group approval is explicit and persisted.
     /// Không truyền root nghĩa là cwd; group dùng chung phải chấp thuận rõ và lưu lại.

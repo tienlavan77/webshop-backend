@@ -1,4 +1,4 @@
-//! Local MariaDB provisioning and transactional first administrator setup.
+//! Local MariaDB provisioning, migration diagnostics and transactional administrator setup.
 //! Tạo MariaDB local và thiết lập quản trị viên đầu tiên theo transaction.
 
 use super::super::{
@@ -13,7 +13,66 @@ use sqlx::{
     MySqlPool,
     mysql::{MySqlConnectOptions, MySqlPoolOptions},
 };
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+/// Prefer an explicit socket, then MariaDB client configuration, then unambiguous local sockets.
+/// Only a bounded read-only local query is issued; administrator credentials are never logged.
+pub async fn discover_socket(explicit: Option<&Path>) -> Result<PathBuf, AppError> {
+    use std::os::unix::fs::FileTypeExt;
+    if let Some(path) = explicit {
+        return Ok(path.to_owned());
+    }
+    if let Ok(Ok(output)) = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::process::Command::new("/usr/bin/mariadb")
+            .args([
+                "--protocol=SOCKET",
+                "--user=root",
+                "--batch",
+                "--skip-column-names",
+                "--execute=SELECT @@socket",
+            ])
+            .env_clear()
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    {
+        if output.status.success() && output.stdout.len() <= 4096 {
+            if let Ok(value) = std::str::from_utf8(&output.stdout) {
+                let path = PathBuf::from(value.trim());
+                if path.is_absolute()
+                    && std::fs::metadata(&path).is_ok_and(|m| m.file_type().is_socket())
+                {
+                    return Ok(path);
+                }
+            }
+        }
+    }
+    let mut candidates = Vec::new();
+    for path in [
+        "/run/mariadbd/mysqld.sock",
+        "/run/mysqld/mysqld.sock",
+        "/var/lib/mysql/mysql.sock",
+        "/tmp/mysql.sock",
+    ] {
+        if std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+            let canonical = std::fs::canonicalize(path)?;
+            if !candidates.contains(&canonical) {
+                candidates.push(canonical)
+            }
+        }
+    }
+    if candidates.len() == 1 {
+        return Ok(candidates.remove(0));
+    }
+    Err(invalid(
+        "Cannot discover one MariaDB Unix socket; specify --socket PATH (read it with sudo mariadb -Nse 'SELECT @@socket'). No database changes made.",
+    ))
+}
 
 /// Open MariaDB root through Unix socket; never prompt or persist root credentials.
 /// Kết nối MariaDB root qua Unix socket, không hỏi hoặc lưu credentials root.
@@ -24,7 +83,7 @@ pub async fn root(socket: &Path) -> Result<MySqlPool, AppError> {
         .username("root")
         .log_statements(tracing::log::LevelFilter::Off);
     MySqlPoolOptions::new().max_connections(1).acquire_timeout(Duration::from_secs(10)).connect_with(options).await
-        .map_err(|_|invalid("Cannot authenticate MariaDB root via Unix socket; verify sudo mariadb/socket authentication"))
+        .map_err(|_|invalid(format!("Cannot authenticate MariaDB root via Unix socket {}; verify sudo mariadb/socket authentication", socket.display())))
 }
 
 /// Check collisions before creating any schema or account.
@@ -139,8 +198,15 @@ pub async fn grant(root: &MySqlPool, site: &Site) -> Result<(), AppError> {
 /// Run profile migrations without modifying applied SQL or checksums.
 /// Chạy migration profile, không sửa SQL hoặc checksum đã áp dụng.
 pub async fn migrate(pool: &MySqlPool, profile: SiteProfile) -> Result<(), AppError> {
-    profile::run_profile(pool, profile).await.map_err(|_| {
-        invalid("Schema migration failed; preserve SQLx history and inspect database before resume")
+    profile::run_profile(pool, profile).await.map_err(|error| {
+        match error {
+            sqlx::migrate::MigrateError::Dirty(version) => invalid(format!(
+                "Schema migration {version} is incomplete or cannot be verified automatically. Existing data and migration history were preserved. Keep this installation and report this version; do not delete tables or edit SQLx history."
+            )),
+            other => invalid(format!(
+                "Schema migration failed: {other}; existing data and SQLx history were preserved. Keep the site checkpoint and report this error before retrying with --resume."
+            )),
+        }
     })
 }
 
@@ -230,6 +296,86 @@ mod tests {
         },
         shared::security::password::verify_password,
     };
+
+    /// Reproduce fresh schema migrations on a disposable MariaDB without production credentials.
+    #[tokio::test]
+    #[ignore = "Requires an explicitly configured disposable MariaDB socket"]
+    async fn disposable_schema_migrations() {
+        let socket = std::env::var("WEBSHOP_INSTALL_TEST_SOCKET").unwrap();
+        assert!(socket.starts_with("/tmp/webshop-install-db-"));
+        let admin = root(Path::new(&socket)).await.unwrap();
+        for profile in [SiteProfile::Blog, SiteProfile::Shop] {
+            let name = format!("schema_{}", uuid::Uuid::new_v4().simple());
+            sqlx::query(&format!("CREATE DATABASE `{name}`"))
+                .execute(&admin)
+                .await
+                .unwrap();
+            let pool = MySqlPoolOptions::new()
+                .max_connections(1)
+                .connect_with(
+                    MySqlConnectOptions::new()
+                        .socket(&socket)
+                        .username("root")
+                        .database(&name),
+                )
+                .await
+                .unwrap();
+            let result = migrate(&pool, profile).await;
+            if let Err(error) = &result {
+                panic!("{profile:?}: {error:?}");
+            }
+            migrate(&pool, profile).await.unwrap();
+            sqlx::query("UPDATE _sqlx_migrations SET success=FALSE WHERE version IN (20261215002100,20261215003200)")
+                .execute(&pool).await.unwrap();
+            migrate(&pool, profile)
+                .await
+                .expect("completed DDL must recover automatically");
+            let dirty: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE success=FALSE")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(dirty, 0);
+            sqlx::query("UPDATE _sqlx_migrations SET success=FALSE,checksum=X'00' WHERE version=20261215003200")
+                .execute(&pool).await.unwrap();
+            assert!(
+                migrate(&pool, profile).await.is_err(),
+                "checksum mismatch must not recover"
+            );
+            let checksum = profile::migrator(profile)
+                .iter()
+                .find(|m| m.version == 20261215003200 && m.migration_type.is_up_migration())
+                .unwrap()
+                .checksum
+                .to_vec();
+            sqlx::query("UPDATE _sqlx_migrations SET checksum=? WHERE version=20261215003200")
+                .bind(checksum)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::raw_sql("ALTER TABLE media_metadata DROP INDEX idx_media_checksum")
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert!(
+                migrate(&pool, profile).await.is_err(),
+                "partial DDL must stay dirty"
+            );
+            let success: bool = sqlx::query_scalar(
+                "SELECT success FROM _sqlx_migrations WHERE version=20261215003200",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(!success);
+            pool.close().await;
+            sqlx::query(&format!("DROP DATABASE `{name}`"))
+                .execute(&admin)
+                .await
+                .unwrap();
+        }
+        admin.close().await;
+    }
 
     /// Exercise provisioning, both profiles, login, retries, isolation and failed admin transactions.
     /// Kiểm thử tạo DB/user, hai profile, login, retry, cô lập và rollback admin.

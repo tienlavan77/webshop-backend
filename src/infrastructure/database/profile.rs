@@ -5,7 +5,7 @@ use crate::shared::error::AppError;
 use serde::{Deserialize, Serialize};
 use sqlx::{
     MySqlPool,
-    migrate::{MigrateError, Migrator},
+    migrate::{Migrate, MigrateError, Migrator},
 };
 use std::{borrow::Cow, collections::BTreeMap};
 
@@ -70,7 +70,19 @@ pub async fn installed_profile(pool: &MySqlPool) -> Result<SiteProfile, AppError
 
 /// Apply the selected immutable migration set. / Áp dụng tập migration bất biến đã chọn.
 pub async fn run_profile(pool: &MySqlPool, profile: SiteProfile) -> Result<(), MigrateError> {
-    migrator(profile).run(pool).await
+    let mut connection = pool.acquire().await?;
+    connection.close_on_drop();
+    connection.lock().await?;
+    let result = async {
+        connection.ensure_migrations_table().await?;
+        let mut migrations = migrator(profile);
+        super::recovery::recover(&mut connection, &migrations).await?;
+        migrations.set_locking(false);
+        migrations.run_direct(&mut *connection).await
+    }
+    .await;
+    let unlock = connection.unlock().await;
+    result.and(unlock)
 }
 
 /// Filter signed migration inventories for a selected profile.

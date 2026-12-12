@@ -22,8 +22,9 @@ use std::{
 pub struct InstallArgs {
     #[arg(long)]
     pub site: String,
-    #[arg(long, default_value = "/run/mysqld/mysqld.sock")]
-    pub socket: PathBuf,
+    /// Explicit MariaDB socket; otherwise discover the local MariaDB client socket.
+    #[arg(long)]
+    pub socket: Option<PathBuf>,
     #[arg(long, default_value = ".")]
     pub install_root: PathBuf,
     #[arg(long, conflicts_with = "resume")]
@@ -158,7 +159,25 @@ pub async fn execute(mut args: InstallArgs) -> Result<(), AppError> {
     let release = runtime::release_link(&base, "current")?;
     let manifest = runtime::installed(&base, &release)?;
     if manifest.version.to_string() != env!("CARGO_PKG_VERSION") {
-        return Err(invalid("Use CLI from the current installed release"));
+        if !args.resume {
+            return Err(invalid("Use CLI from the current installed release"));
+        }
+        let executable = fs::canonicalize(std::env::current_exe()?)?;
+        let helper_root = executable
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| invalid("Cannot locate signed resume helper release"))?;
+        let helper = runtime::installed(&base, helper_root)?;
+        if executable != helper_root.join("bin/webshop")
+            || helper.version.to_string() != env!("CARGO_PKG_VERSION")
+            || helper.version <= manifest.version
+            || helper.version.major != manifest.version.major
+            || helper.migrations != manifest.migrations
+        {
+            return Err(invalid(
+                "Resume helper must be a newer signed release with identical migration inventory; current release remains unchanged",
+            ));
+        }
     }
     let _lock = if args.check {
         None
@@ -167,7 +186,8 @@ pub async fn execute(mut args: InstallArgs) -> Result<(), AppError> {
     };
     runtime::check_journal(&base)?;
     let dir = deploy.site_dir(&args.site)?;
-    let root = database::root(&args.socket).await?;
+    let socket = database::discover_socket(args.socket.as_deref()).await?;
+    let root = database::root(&socket).await?;
     let (mut site, values) = if args.resume {
         runtime::trusted_path(&dir.join("site.toml"))?;
         let site: Site = toml::from_str(
