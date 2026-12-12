@@ -373,6 +373,7 @@ where
         match import(step.module, report.confirm).await {
             Ok(result) => report.results.push(result),
             Err(error) => {
+                eprintln!("{} failed: {error}", step.module.as_str());
                 report.failures.insert(step.module.as_str().into(), error);
                 if report.confirm {
                     report.not_attempted = report.plan[index + 1..]
@@ -385,6 +386,25 @@ where
         }
     }
     report.complete = report.failures.is_empty() && report.not_attempted.is_empty();
+}
+
+/// Include failed module names and write boundaries even when only stderr is captured.
+fn failure_summary(report: &BatchReport) -> String {
+    let modules = report
+        .failures
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if report.confirm {
+        format!(
+            "Batch stopped; failed modules: {modules}. Successful modules remain committed. Inspect failures and not_attempted before rerunning"
+        )
+    } else {
+        format!(
+            "Preflight incomplete; failed modules: {modules}. No target rows were changed. Missing mappings require prerequisite imports with the same source configuration; preflight itself never creates mappings. Inspect failures; a missing mapping is not a passed validation"
+        )
+    }
 }
 
 /// Connect once, discover before writes, serialize the complete batch outcome and return failure status.
@@ -408,11 +428,7 @@ pub async fn execute(args: AllArgs) -> Result<(), Error> {
     println!("{}", serde_json::to_string_pretty(&report)?);
     lock.close().await?;
     if !report.complete {
-        return Err(std::io::Error::other(if report.confirm {
-            "Batch stopped; successful modules remain committed. Inspect failures and not_attempted before rerunning"
-        } else {
-            "Preflight incomplete; no target rows were changed. Inspect failures, including missing prerequisite mappings"
-        }).into());
+        return Err(std::io::Error::other(failure_summary(&report)).into());
     }
     println!(
         "{}",
@@ -613,5 +629,20 @@ mod tests {
         .await;
         assert!(report.complete);
         assert_eq!(report.results.len(), 3);
+    }
+
+    /// Keep missing prerequisites visible as failed checks without claiming a successful dry run.
+    #[test]
+    fn failure_summary_reports_modules_and_write_boundary() {
+        let mut report = sample_report(false);
+        report
+            .failures
+            .insert("cms".into(), "missing users mapping for source ID 1".into());
+        let message = failure_summary(&report);
+        assert!(message.contains("failed modules: cms"));
+        assert!(message.contains("No target rows were changed"));
+        assert!(message.contains("preflight itself never creates mappings"));
+        report.confirm = true;
+        assert!(failure_summary(&report).contains("Successful modules remain committed"));
     }
 }

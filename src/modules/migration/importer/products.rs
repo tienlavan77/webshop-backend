@@ -8,6 +8,28 @@ use super::{
 use sqlx::{MySqlPool, Row};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Derive stable destination labels for empty WordPress fields without modifying the source.
+/// Existing nonempty values are preserved and never truncated or silently renamed on collision.
+fn destination_labels(id: u64, name: &str, slug: &str) -> Result<(String, String), String> {
+    if name.chars().count() > 255 || slug.chars().count() > 255 {
+        return Err(format!(
+            "product source ID {id}: title/slug exceeds destination size; refusing truncation"
+        ));
+    }
+    Ok((
+        if name.trim().is_empty() {
+            format!("WordPress product {id}")
+        } else {
+            name.to_owned()
+        },
+        if slug.trim().is_empty() {
+            format!("wp-product-{id}")
+        } else {
+            slug.to_owned()
+        },
+    ))
+}
+
 /// Import core products, metadata, body/excerpt and related links in one transaction.
 /// Nhập sản phẩm WooCommerce dạng simple vào catalog.
 pub async fn import_products(
@@ -26,6 +48,7 @@ pub async fn import_products(
         ..Default::default()
     };
     let mut report = report;
+    let mut warnings = Vec::new();
     let mut tx = target.begin().await.map_err(common::db_error)?;
     product_details::validate_target(&mut tx).await?;
     // Parse all supplemental input in the same read snapshot before target writes.
@@ -51,17 +74,25 @@ pub async fn import_products(
     let mut slugs = BTreeSet::new();
     for row in rows {
         let sid: u64 = row.try_get("ID").map_err(|e| e.to_string())?;
-        let name: String = row.try_get("post_title").unwrap_or_default();
-        let slug: String = row.try_get("post_name").unwrap_or_default();
+        let source_name: String = row.try_get("post_title").map_err(common::db_error)?;
+        let source_slug: String = row.try_get("post_name").map_err(common::db_error)?;
         let status: String = row
             .try_get("post_status")
             .unwrap_or_else(|_| "draft".into());
         let sku: String = row.try_get("sku").unwrap_or_default();
         let price: f64 = row.try_get("price").unwrap_or(0.0);
-        if name.trim().is_empty() || slug.is_empty() || !price.is_finite() || price < 0.0 {
-            return Err(format!("product source ID {sid}: name/slug empty"));
+        if !price.is_finite() || price < 0.0 {
+            return Err(format!("product source ID {sid}: invalid price"));
         };
-        let hash = common::fingerprint(&(sid, &name, &slug, &status, &sku, price))?;
+        // Fingerprint original fields to preserve existing mappings across this compatibility fix.
+        let hash = common::fingerprint(&(sid, &source_name, &source_slug, &status, &sku, price))?;
+        let (name, slug) = destination_labels(sid, &source_name, &source_slug)?;
+        if source_name != name {
+            warnings.push(format!("product source ID {sid}: empty title; deterministic destination name used; source unchanged"));
+        }
+        if source_slug != slug {
+            warnings.push(format!("product source ID {sid}: empty slug; destination slug wp-product-{sid} used; source unchanged"));
+        }
         if let Some(id) = common::existing(
             &mut tx,
             source.identity(),
@@ -157,6 +188,7 @@ pub async fn import_products(
         unresolved += u64::from(dependency);
     }
     report.products_pending = Some(pending.len() as u64);
+    report.product_warnings = Some(warnings);
     report.product_meta_checked = Some(details.len() as u64);
     report.product_meta_pending = Some(if confirm { 0 } else { meta_count });
     report.product_meta_inserted = Some(if confirm { meta_count } else { 0 });
@@ -169,4 +201,38 @@ pub async fn import_products(
         tx.rollback().await.map_err(common::db_error)?;
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Empty drafts receive repeatable labels while valid source titles remain byte-for-byte intact.
+    #[test]
+    fn empty_labels_are_stable_and_nonempty_values_are_preserved() {
+        assert_eq!(
+            destination_labels(2154, "", "").unwrap(),
+            ("WordPress product 2154".into(), "wp-product-2154".into())
+        );
+        assert_eq!(
+            destination_labels(2154, "Sản phẩm", " \t").unwrap(),
+            ("Sản phẩm".into(), "wp-product-2154".into())
+        );
+        assert_eq!(
+            destination_labels(2, " Original title ", "original-slug").unwrap(),
+            (" Original title ".into(), "original-slug".into())
+        );
+        assert_ne!(
+            destination_labels(1, "", "").unwrap(),
+            destination_labels(2, "", "").unwrap()
+        );
+    }
+
+    /// Oversized labels must fail rather than silently discard source data, including Unicode.
+    #[test]
+    fn labels_reject_truncation() {
+        assert!(destination_labels(1, &"ấ".repeat(256), "slug").is_err());
+        assert!(destination_labels(1, "title", &"x".repeat(256)).is_err());
+        assert!(destination_labels(1, &"ấ".repeat(255), "slug").is_ok());
+    }
 }

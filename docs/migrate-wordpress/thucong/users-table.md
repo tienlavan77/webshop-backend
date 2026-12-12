@@ -32,7 +32,7 @@ Không tạo user cho guest và không join ngược snapshot order vào địa 
 |---|---|---|
 | `id` | `BIGINT UNSIGNED` | ID Webshop |
 | `username` | `VARCHAR(100)` | Tên đăng nhập duy nhất |
-| `email` | `VARCHAR(191)` | Email đăng nhập, duy nhất theo policy Webshop |
+| `email` | `VARCHAR(191)` | Email liên hệ, cho phép trùng giữa các tài khoản |
 | `password_hash` | `VARCHAR(255)` | Hash hiện tại; WordPress hash được giữ nguyên lúc import |
 | `is_active` | `BOOLEAN` | Cho phép đăng nhập |
 | `account_status` | `VARCHAR(30)` | `active`, `blocked`, `pending`, `deleted` |
@@ -54,7 +54,7 @@ CREATE TABLE users (
         ON UPDATE CURRENT_TIMESTAMP(6),
     PRIMARY KEY (id),
     UNIQUE KEY uq_users_username (username),
-    UNIQUE KEY uq_users_email (email),
+    KEY idx_users_email (email),
     KEY idx_users_status (account_status, is_active),
     CONSTRAINT chk_users_status
         CHECK (account_status IN ('active', 'blocked', 'pending', 'deleted'))
@@ -222,7 +222,7 @@ Parse `user_registered` theo DATETIME/TIMESTAMP thực tế của nguồn; chu�
 
 ```text
 1. Tạo/kiểm tra snapshot nguồn và quyền đọc.
-2. Preflight schema, prefix, duplicate email/username và role mapping.
+2. Preflight schema, prefix, duplicate username và role mapping; cho phép email trùng.
 3. Import users và ghi source entity mapping.
 4. Import user_profiles sau khi user mapping tồn tại.
 5. Seed/resolve roles rồi ghi user_roles.
@@ -235,7 +235,7 @@ Không xóa hoặc ghi đè user đích khi fingerprint nguồn thay đổi. L�
 
 ## 9. Xử lý duplicate và dữ liệu thiếu
 
-- Username/email trùng trong nguồn: preflight fail, không tự chọn một bản ghi.
+- Username trùng: preflight fail, không tự gộp tài khoản. Email trùng được giữ nguyên cho từng user.
 - Email khác chữ hoa/thường hoặc khoảng trắng: chuẩn hóa để kiểm tra nhưng giữ giá trị gốc trong báo cáo.
 - Customer có `user_id` không tồn tại: lỗi mapping, không tạo liên kết giả.
 - User không có email: chỉ cho phép nếu policy Webshop chấp nhận; không tự tạo email giả.
@@ -272,7 +272,7 @@ Kiểm tra:
 - mọi profile có user tồn tại;
 - mọi address có user tồn tại;
 - mọi user role có role tồn tại;
-- email/username/customer_code không vi phạm unique;
+- username/customer_code không vi phạm unique; email được phép trùng;
 - số user customer được gán role `customer` khớp báo cáo;
 - password không xuất hiện trong log/report;
 - mapping source ID và fingerprint có run ID/audit.

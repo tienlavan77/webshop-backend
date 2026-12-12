@@ -3711,7 +3711,7 @@ dependencies = [
 
 [[package]]
 name = "webshop-backend"
-version = "1.1.10"
+version = "1.1.11"
 dependencies = [
  "ammonia",
  "argon2",

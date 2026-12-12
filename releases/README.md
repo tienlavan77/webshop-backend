@@ -71,3 +71,31 @@ Chưa cấu hình signing secrets trong GitHub bằng phiên làm việc này.
 Config updater v1.1.1 chỉ cần install_root/public_key; site registry do installer
 tạo. Legacy config một site còn được đọc để giữ tương thích. Hướng dẫn tải/cài
 ở [install.md](../install.md); xem giới hạn nghiệm thu systemd/root tại đó.
+
+## Một lệnh build và phát hành
+
+Chạy tại root source checkout trên máy build (không phải VPS chạy binary):
+
+```bash
+cargo run --locked --bin webshop -- release --key /home/tienlavan/.config/webshop/release-v111.raw --public-key /home/tienlavan/.config/webshop/release-v111.pub --notes /duong/dan/release-notes.md --publish
+```
+
+Khi đã đăng ký CLI mới, dùng `webshop release` với các tham số tương tự.
+`--source PATH` chọn checkout khác. Không chạy sudo. Máy build cần Rust/Cargo,
+Python 3.11+, MariaDB tools (cho database test tạm), Git, GitHub CLI `gh` đã đăng
+nhập và quyền push remote `origin` của repo `tienlavan77/webshop-backend`.
+
+Trước khi chạy, cập nhật version trong Cargo.toml/Cargo.lock và commit toàn bộ
+source thay đổi vào main. Lệnh không tự commit hoặc tăng version. Khóa ký giữ
+ngoài repo; dùng khóa hiện có khớp public key pin của updater.
+
+Pipeline: build 3 binary → build signer → package/sign source và binary →
+preflight MariaDB/API/schema/bootstrap → xác nhận HEAD không đổi → tag → atomic
+push main/tag → tạo draft và upload assets → publish GitHub Release. Mọi bước
+phải thành công trước bước tiếp theo. Bỏ `--publish` để chỉ tạo gói local đã
+kiểm tra. Không có tùy chọn bỏ qua preflight. Không tự deploy/update VPS.
+
+Gói nằm ở `releases/dist/vVERSION/`. Gói/tag/release có sẵn bị từ chối, không
+xóa hoặc ghi đè. Nếu upload lỗi sau push, tag có thể đã lên GitHub và draft
+được giữ lại để kiểm tra; lệnh không tự xóa bằng chứng hoặc publish draft lỗi.
+Preflight local không bao gồm full root/systemd end-to-end trên VPS staging.

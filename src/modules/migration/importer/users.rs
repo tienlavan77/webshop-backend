@@ -4,7 +4,7 @@ use super::{
     super::{report::MigrationReport, source::WordPressSource},
     common, user_source,
 };
-use sqlx::{MySqlPool, Row};
+use sqlx::MySqlPool;
 
 /// Import identities and all approved profile/address fields atomically.
 pub async fn import_users(
@@ -47,24 +47,25 @@ pub async fn import_users(
             &hash,
         )
         .await?;
+        // Check read-only preflight too; never adopt an account by matching identity fields.
+        if mapped.is_none() {
+            let collision: Option<u64> =
+                sqlx::query_scalar("SELECT id FROM users WHERE username=? LIMIT 1")
+                    .bind(&user.username)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(common::db_error)?;
+            if let Some(id) = collision {
+                return Err(format!(
+                    "user source ID {}: target username collision with target ID {id}; no mapping for this source. Automatic account merge is refused; duplicate emails are allowed",
+                    user.id
+                ));
+            }
+        }
         let uid = if let Some(id) = mapped {
             report.existing += 1;
             id
         } else if confirm {
-            let collision: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM users WHERE username=? OR email=?)",
-            )
-            .bind(&user.username)
-            .bind(&user.email)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(common::db_error)?;
-            if collision {
-                return Err(format!(
-                    "user source ID {}: target identity collision",
-                    user.id
-                ));
-            }
             let id=sqlx::query("INSERT INTO users (username,email,password_hash,is_active,account_status,created_at,updated_at) VALUES (?,?,?,?,?,?,?)").bind(&user.username).bind(&user.email).bind(&user.password).bind(user.status==0).bind(if user.status==0{"active"}else{"blocked"}).bind(user.registered).bind(user.registered).execute(&mut *tx).await.map_err(common::db_error)?.last_insert_id();
             common::save(
                 &mut *tx,

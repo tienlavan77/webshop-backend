@@ -17,6 +17,8 @@ pub struct MigrationReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub products_pending: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_warnings: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub product_meta_checked: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub product_meta_pending: Option<u64>,

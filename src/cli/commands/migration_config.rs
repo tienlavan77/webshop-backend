@@ -242,12 +242,19 @@ fn save(path: &Path, original: &[u8], source: &BTreeMap<String, String>) -> Resu
         .set_permissions(fs::Permissions::from_mode(mode))?;
     if let Some(metadata) = metadata {
         let current = fs::metadata("/proc/self")?.uid();
-        if current == 0 {
-            chown(temp.path(), Some(metadata.uid()), Some(metadata.gid()))?;
-        } else if current != metadata.uid() {
+        let staged = temp.as_file().metadata()?;
+        if current != 0 && current != metadata.uid() {
             return Err(invalid("Run as the environment file owner or use sudo"));
-        } else {
-            chown(temp.path(), None, Some(metadata.gid()))?;
+        }
+        // Avoid a redundant chown; unprivileged operators may not belong to
+        // the service group even though they own the environment file.
+        if staged.uid() != metadata.uid() || staged.gid() != metadata.gid() {
+            chown(temp.path(), Some(metadata.uid()), Some(metadata.gid())).map_err(|error| {
+                invalid(format!(
+                    "Cannot preserve environment owner/group for {}: {error}. Run sudo with the production CLI and the same --site or --env-file. Original configuration preserved; no rows imported",
+                    path.display()
+                ))
+            })?;
         }
     }
     temp.write_all(merged.as_bytes())?;

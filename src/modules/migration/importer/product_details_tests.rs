@@ -89,8 +89,8 @@ async fn product_details_atomic_backfill() {
         ("products", 10, "products", 100, legacy_hash.as_str()),
         ("attachments", 90, "media_files", 900, "fixture"),
         ("attachments", 91, "media_files", 901, "fixture"),
-        ("terms", 3, "terms", 300, "fixture"),
-        ("terms", 4, "terms", 400, "fixture"),
+        ("term_taxonomy", 30, "terms", 300, "fixture"),
+        ("term_taxonomy", 40, "terms", 400, "fixture"),
     ] {
         common::save(
             &mut conn,

@@ -48,6 +48,9 @@ pub enum CliCommand {
     /// Update a signed VPS release. / Cập nhật bản phát hành đã ký trên VPS.
     Update(crate::cli::commands::update::UpdateArgs),
 
+    /// Build, sign, verify and publish a release. / Build, ký, kiểm tra và phát hành.
+    Release(crate::cli::commands::release::ReleaseArgs),
+
     /// Run the WordPress migration commands.
     /// Chạy các lệnh migration dữ liệu WordPress.
     #[command(name = "wp")]
@@ -90,6 +93,30 @@ pub fn parse() -> Cli {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Require signing paths and publication notes before starting a release pipeline.
+    /// Bắt buộc đường dẫn khóa và ghi chú trước khi phát hành.
+    #[test]
+    fn parse_release_command() {
+        let base = [
+            "webshop",
+            "release",
+            "--key",
+            "/private/key",
+            "--public-key",
+            "/private/key.pub",
+        ];
+        assert!(matches!(
+            Cli::try_parse_from(base).unwrap().command,
+            Some(CliCommand::Release(_))
+        ));
+        let mut publish = base.to_vec();
+        publish.push("--publish");
+        assert!(Cli::try_parse_from(&publish).is_err());
+        publish.extend(["--notes", "releases/notes.md"]);
+        assert!(Cli::try_parse_from(publish).is_ok());
+        assert!(Cli::try_parse_from(["webshop", "release"]).is_err());
+    }
 
     /// Parse production registration without allowing force to overwrite another installation.
     /// Phân tích đăng ký production và chặn force ghi đè bản cài khác.
