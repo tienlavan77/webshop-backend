@@ -349,6 +349,21 @@ pub async fn execute(mut args: InstallArgs) -> Result<(), AppError> {
         deployment::command("/usr/bin/systemctl", &["stop", &policy.services[0]]).await?;
         return Err(error);
     }
+    if let Err(error) = runtime::sync_cli_alias(
+        &crate::cli::commands::update::model::Config {
+            install_root: args.install_root.clone(),
+            env_file: dir.join("webshop.env"),
+            public_key: String::new(),
+            services: vec![],
+            readiness_url: String::new(),
+        },
+        &args.install_root.join("current"),
+    ) {
+        // Do not leave a healthy service running when the stable CLI registration
+        // could not be completed; the checkpoint remains resumable.
+        let _ = deployment::command("/usr/bin/systemctl", &["stop", &policy.services[0]]).await;
+        return Err(error);
+    }
     deployment::command("/usr/bin/systemctl", &["enable", &policy.services[0]]).await?;
     phase(&dir, &mut site, "complete")?;
     pool.close().await;

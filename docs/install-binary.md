@@ -375,3 +375,20 @@ hoặc ghi `/usr/local/bin/webshop`, `/etc/webshop/update.toml`. Dùng lệnh
 `sudo ./webshop install --site shop-a` và `sudo ./webshop update` từ root bản cài.
 Đường hệ thống cũ giữ nguyên. Systemd unit vẫn ở /etc/systemd/system vì là dịch
 vụ hệ điều hành, còn executable/config/data đều thuộc root cài đã chọn.
+
+### Lệnh `webshop` ổn định
+
+Khi install production hoàn tất, installer tạo symlink `/usr/local/bin/webshop` trỏ tới `current/bin/webshop`. Alias chỉ được tạo sau khi schema và readiness pass; file thường hoặc alias thuộc installation khác sẽ bị từ chối. Khi update release, updater đổi alias cùng luồng activation sau readiness. Nếu readiness hoặc alias update lỗi, release cũ và alias cũ được phục hồi.
+
+Ở môi trường phát triển, đăng ký binary của người dùng bằng:
+
+```bash
+cargo build --locked --bin webshop
+./target/debug/webshop install-bin --force
+export PATH="$HOME/.local/bin:$PATH"
+webshop --version
+```
+
+Lệnh này cài bản CLI hiện tại vào `~/.local/bin/webshop`. Bản production dùng
+alias do install/update quản lý; không dùng `install-bin` để ghi đè alias
+`/usr/local/bin/webshop`.
