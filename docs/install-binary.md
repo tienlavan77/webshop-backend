@@ -294,14 +294,15 @@ cả website đã đăng ký trong cùng install_root. Database và cấu hình 
 Quy trình nâng cấp chung:
 
 1. Lấy khóa toàn bản cài và đọc registry tất cả site; không âm thầm bỏ qua site lỗi.
-2. Tải và xác minh gói release một lần; kiểm tra cấu hình, database, lịch sử SQLx,
-   module và khả năng tương thích của tất cả site trước khi thay đổi service.
-3. Nếu có site không đạt preflight, dừng toàn bộ kế hoạch trước khi stop writer.
+2. Tải và xác minh gói release một lần; kiểm tra cấu hình từng site, service và
+   readiness contract trước khi thay đổi service. Updater core không đọc hoặc
+   so sánh migration history của các database site.
+3. Nếu có site không đạt kiểm tra vận hành, dừng toàn bộ kế hoạch trước khi stop writer.
 4. Lưu trạng thái active/inactive của từng service; dừng và drain mọi writer của
    toàn bộ site. Site vốn tắt vẫn phải được kiểm tra DB, không tự bật sau update.
-5. Nếu release đổi schema: backup từng database, chạy migrations phù hợp module
-   từng site và ghi journal kết quả từng DB. Chỉ thực hiện khi workflow backup,
-   compatibility và phục hồi đã hoàn thiện.
+5. Nếu release có thay đổi schema, chạy `webshop migrate` riêng cho từng site
+   theo kế hoạch phát hành đã duyệt; updater core không tự chạy DDL và không chặn
+   binary update chỉ vì mỗi site có migration history khác nhau.
 6. Khi mọi database đạt yêu cầu, đổi symlink `current` chung nguyên tử, nâng CLI
    và server cùng phiên bản; khởi động lại những service vốn active.
 7. Kiểm tra readiness/version/database cho từng site được khởi động. Chỉ báo
@@ -315,10 +316,9 @@ Không tự restore DB hoặc báo toàn bộ migration nhiều DB là một tra
 Không ghi đè env/uploads/backups/secrets. Giữ release cũ và backup theo policy.
 Journal cấp bản cài lưu tiến trình chung và kết quả từng site để xử lý crash.
 
-Updater đã code hiện chỉ đọc cấu hình một site và nâng cùng schema/cùng major;
-chưa điều phối toàn registry. Cần sửa updater theo quy trình chung trên trước
-khi dùng nhiều website production. Không coi code hiện tại là đã hỗ trợ update
-mọi site hay nâng schema.
+Updater đọc registry service/readiness và env theo từng site để khởi động lại đúng
+site, nhưng không dùng `DATABASE_URL` để quyết định core release có được tải hay
+không. Database migration là thao tác riêng, có thể chạy sau khi core đã cập nhật.
 
 ## 11. Phát hành và điều kiện nghiệm thu
 

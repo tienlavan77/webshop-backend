@@ -184,8 +184,8 @@ pub(crate) fn release_link(config: &Config, name: &str) -> Result<PathBuf, AppEr
     Ok(path)
 }
 
-/// Check schema and checksums through an explicit dotenv file, never process cwd.
-/// Kiểm tra schema/checksum qua file dotenv tường minh, không dùng cwd.
+/// Verify one site's migration history for the explicit install workflow only.
+/// Kiểm tra migration history của một site; updater core không gọi hàm này.
 pub(crate) async fn verify_database(config: &Config, manifest: &Manifest) -> Result<(), AppError> {
     use sqlx::Row;
     let mut database_url = None;
@@ -595,8 +595,8 @@ impl ActivationOps for Systemd<'_> {
     }
 }
 
-/// Activate a schema-identical release and restore the old binary if readiness fails.
-/// Kích hoạt release cùng schema, phục hồi binary cũ khi readiness thất bại.
+/// Activate a signed core release and restore the old binary if readiness fails.
+/// Kích hoạt core release đã ký, phục hồi binary cũ nếu readiness thất bại.
 async fn activate<O: ActivationOps>(
     config: &Config,
     from: &Path,
@@ -771,18 +771,14 @@ pub async fn execute(args: UpdateArgs) -> Result<(), AppError> {
     }
     for policy in &policies {
         validate_policy(policy)?;
-        verify_database(policy, &current).await?;
-    }
-    if policies.is_empty() {
-        verify_database(&config, &current).await?;
     }
     if args.rollback {
         let previous_path = release_link(&config, "previous")?;
         trusted_path(&previous_path)?;
         let previous = installed(&config, &previous_path)?;
-        if previous.migrations != current.migrations || previous_path == current_path {
+        if previous_path == current_path {
             return Err(invalid(
-                "Previous release is identical or requires a different database schema",
+                "Previous release is identical to the current release",
             ));
         }
         verify_glibc(&previous).await?;
@@ -868,11 +864,6 @@ pub async fn execute(args: UpdateArgs) -> Result<(), AppError> {
         println!("Webshop {} is already installed.", current.version);
         return Ok(());
     }
-    if candidate.migrations != current.migrations {
-        return Err(invalid(
-            "Release changes database schema; automatic schema upgrades are not enabled until backup/recovery support is implemented",
-        ));
-    }
     verify_glibc(&candidate).await?;
     println!(
         "Verified signed release: {} -> {} ({})",
@@ -942,13 +933,8 @@ pub async fn execute(args: UpdateArgs) -> Result<(), AppError> {
         fs::rename(&stage, &destination)?;
         File::open(config.install_root.join("releases"))?.sync_all()?;
     }
-    // Revalidate immediately before stopping writers; nothing mutates the DB in this updater.
-    for policy in &policies {
-        verify_database(policy, &candidate).await?;
-    }
-    if policies.is_empty() {
-        verify_database(&config, &candidate).await?;
-    }
+    // The updater changes only the signed core release. Database migrations are an
+    // explicit application operation and are never inferred from release metadata.
     activate(
         &config,
         &current_path,
