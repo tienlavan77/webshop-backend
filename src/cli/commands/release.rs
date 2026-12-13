@@ -29,9 +29,24 @@ pub struct ReleaseArgs {
 /// Delegate the full release gate to the repository's versioned packaging tools without a shell.
 /// Chạy quy trình phát hành bằng tooling của repository, không ghép lệnh shell.
 pub async fn execute(args: ReleaseArgs) -> Result<(), AppError> {
-    let source = args.source.canonicalize()?;
-    let key = args.key.canonicalize()?;
-    let public_key = args.public_key.canonicalize()?;
+    let source = args.source.canonicalize().map_err(|error| {
+        super::update::model::invalid(format!(
+            "Release source path is unavailable ({}): {error}",
+            args.source.display()
+        ))
+    })?;
+    let key = args.key.canonicalize().map_err(|error| {
+        super::update::model::invalid(format!(
+            "Private signing key is unavailable ({}): {error}",
+            args.key.display()
+        ))
+    })?;
+    let public_key = args.public_key.canonicalize().map_err(|error| {
+        super::update::model::invalid(format!(
+            "Public signing key is unavailable ({}): {error}",
+            args.public_key.display()
+        ))
+    })?;
     let mut command = tokio::process::Command::new("python3");
     command
         .arg(source.join("releases/release.py"))
@@ -42,12 +57,23 @@ pub async fn execute(args: ReleaseArgs) -> Result<(), AppError> {
         .current_dir(source)
         .kill_on_drop(true);
     if let Some(notes) = args.notes {
-        command.arg("--notes").arg(notes.canonicalize()?);
+        let notes = notes.canonicalize().map_err(|error| {
+            super::update::model::invalid(format!(
+                "Release notes file is unavailable ({}): {error}",
+                notes.display()
+            ))
+        })?;
+        command.arg("--notes").arg(notes);
     }
     if args.publish {
         command.arg("--publish");
     }
-    if !command.status().await?.success() {
+    let status = command.status().await.map_err(|error| {
+        super::update::model::invalid(format!(
+            "Cannot start release pipeline with python3: {error}"
+        ))
+    })?;
+    if !status.success() {
         return Err(super::update::model::invalid(
             "Release pipeline failed; see the failed step above. Existing releases were not overwritten",
         ));
