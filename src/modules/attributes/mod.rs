@@ -29,9 +29,28 @@ use sqlx::{MySqlConnection, MySqlPool, Row};
 pub struct Attribute {
     pub code: String,
     pub name: String,
+    pub slug: Option<String>,
+    pub description: Option<String>,
     pub input_type: Option<String>,
     pub sort_by: Option<String>,
     pub is_public: Option<bool>,
+    pub status: Option<String>,
+    pub scope_product_id: Option<String>,
+}
+/// Unified CRUD payload for either a parent attribute or a child value.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeInput {
+    pub parent_id: Option<String>,
+    pub code: Option<String>,
+    pub name: String,
+    pub slug: String,
+    pub description: String,
+    pub input_type: Option<String>,
+    pub sort_by: Option<String>,
+    pub sort_order: Option<i32>,
+    pub is_public: Option<bool>,
+    pub is_variation: Option<bool>,
     pub status: Option<String>,
     pub scope_product_id: Option<String>,
 }
@@ -41,7 +60,7 @@ pub struct Attribute {
 pub struct Child {
     pub name: String,
     pub slug: String,
-    pub description: Option<String>,
+    pub description: String,
     pub sort_order: Option<i32>,
     pub status: Option<String>,
 }
@@ -76,10 +95,18 @@ pub struct Selection {
 pub struct Selections {
     pub attributes: Vec<Selection>,
 }
+/// Attribute collection filters support paging plus an optional parent node.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct AttributeListQuery {
+    pub page: Option<u64>,
+    pub per_page: Option<u64>,
+    pub parent_id: Option<String>,
+}
 /// Fixed safe definition projection excludes obsolete generic metadata fields.
-const ATTRIBUTE: &str = "JSON_OBJECT('id',CAST(id AS CHAR),'code',code,'name',name,'input_type',input_type,'sort_by',sort_by,'is_public',is_public=1,'status',status,'scope_product_id',CAST(scope_product_id AS CHAR))";
+const ATTRIBUTE: &str = "JSON_OBJECT('id',CAST(a.id AS CHAR),'parent_id',CAST(a.parent_id AS CHAR),'code',a.code,'name',a.name,'slug',a.slug,'description',a.description,'input_type',a.input_type,'is_public',a.is_public=1,'is_variation',a.is_variation=1,'status',a.status,'scope_product_id',CAST(a.scope_product_id AS CHAR),'children_count',(SELECT COUNT(*) FROM product_attributes child WHERE child.parent_id=a.id))";
 /// Child projection retains its parent identity and ordering.
-const CHILD: &str = "JSON_OBJECT('id',CAST(id AS CHAR),'attribute_id',CAST(attribute_id AS CHAR),'name',name,'slug',slug,'description',description,'sort_order',sort_order,'status',status)";
+const CHILD: &str = "JSON_OBJECT('id',CAST(id AS CHAR),'parent_id',CAST(parent_id AS CHAR),'name',name,'slug',slug,'description',COALESCE(description,''),'sort_order',sort_order,'status',status)";
 
 /// Mount product attribute administration only for shop profiles.
 pub fn routes(state: AppState) -> Router<AppState> {
@@ -88,14 +115,6 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route(
             "/api/admin/attributes/{id}",
             get(detail).put(replace).delete(delete),
-        )
-        .route(
-            "/api/admin/attributes/{id}/values",
-            get(values).post(create_value),
-        )
-        .route(
-            "/api/admin/attributes/{attribute}/values/{id}",
-            get(value).put(replace_value).delete(delete_value),
         )
         .route(
             "/api/admin/products/{id}/attributes",
@@ -154,7 +173,7 @@ fn validate(name: &str, slug: &str, status: Option<&str>) -> Result<(), AppError
 /// Read one attribute definition through the fixed projection.
 async fn read(pool: &MySqlPool, id: u64) -> Result<Value, AppError> {
     let text: Option<String> = sqlx::query_scalar(&format!(
-        "SELECT {ATTRIBUTE} FROM product_attributes WHERE id=?"
+        "SELECT {ATTRIBUTE} FROM product_attributes a WHERE a.id=? AND a.parent_id IS NULL"
     ))
     .bind(id)
     .fetch_optional(pool)
@@ -164,7 +183,7 @@ async fn read(pool: &MySqlPool, id: u64) -> Result<Value, AppError> {
 /// Read one child only under its declared attribute parent.
 async fn read_value(pool: &MySqlPool, attribute: u64, id: u64) -> Result<Value, AppError> {
     let text: Option<String> = sqlx::query_scalar(&format!(
-        "SELECT {CHILD} FROM product_attribute_values WHERE id=? AND attribute_id=?"
+        "SELECT {CHILD} FROM product_attributes WHERE id=? AND parent_id=?"
     ))
     .bind(id)
     .bind(attribute)
@@ -179,6 +198,13 @@ async fn write(
     input: Attribute,
 ) -> Result<Value, AppError> {
     validate(&input.name, &input.code, input.status.as_deref())?;
+    if input.description.as_ref().is_some_and(|s| s.len() > 65535) {
+        return Err(AppError::BadRequest("Description too long".into()));
+    }
+    if let Some(slug) = input.slug.as_deref() {
+        validate(&input.name, slug, input.status.as_deref())?;
+    }
+    let slug = input.slug.as_deref().unwrap_or(&input.code);
     let kind = input.input_type.as_deref().unwrap_or("select");
     if !matches!(kind, "select" | "text" | "color") {
         return Err(AppError::BadRequest("Invalid input_type".into()));
@@ -195,23 +221,36 @@ async fn write(
     }
     let result = if let Some(existing) = existing {
         let row = sqlx::query(
-            "SELECT code,scope_product_id FROM product_attributes WHERE id=? FOR UPDATE",
+            "SELECT slug,scope_product_id,parent_id FROM product_attributes WHERE id=? FOR UPDATE",
         )
         .bind(existing)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(AppError::NotFound)?;
-        if row.try_get::<String, _>("code")? != input.code
+        if row.try_get::<Option<String>, _>("slug")?.as_deref() != Some(slug)
+            || row.try_get::<Option<u64>, _>("parent_id")? != None
             || row.try_get::<Option<u64>, _>("scope_product_id")? != scope
         {
             return Err(AppError::Conflict(
                 "Attribute code and scope are immutable".into(),
             ));
         }
-        sqlx::query("UPDATE product_attributes SET name=?,input_type=?,sort_by=?,is_public=?,status=? WHERE id=?").bind(input.name).bind(kind).bind(sort).bind(input.is_public.unwrap_or(false)).bind(input.status.as_deref().unwrap_or("active")).bind(existing).execute(&mut *tx).await?;
+        sqlx::query(
+            "UPDATE product_attributes SET name=?,slug=?,description=?,input_type=?,sort_by=?,is_public=?,status=? WHERE id=?",
+        )
+        .bind(input.name)
+        .bind(slug)
+        .bind(input.description)
+        .bind(kind)
+        .bind(sort)
+        .bind(input.is_public.unwrap_or(false))
+        .bind(input.status.as_deref().unwrap_or("active"))
+        .bind(existing)
+        .execute(&mut *tx)
+        .await?;
         existing
     } else {
-        sqlx::query("INSERT INTO product_attributes(code,name,input_type,sort_by,is_public,status,scope_product_id) VALUES(?,?,?,?,?,?,?)").bind(input.code).bind(input.name).bind(kind).bind(sort).bind(input.is_public.unwrap_or(false)).bind(input.status.as_deref().unwrap_or("active")).bind(scope).execute(&mut *tx).await?.last_insert_id()
+        sqlx::query("INSERT INTO product_attributes(parent_id,code,name,slug,description,input_type,sort_by,is_public,is_variation,status,scope_product_id) VALUES(NULL,?,?,?,?, ?,?, ?,FALSE,?,?)").bind(input.code.clone()).bind(input.code.clone()).bind(input.name).bind(slug).bind(input.description).bind(kind).bind(sort).bind(input.is_public.unwrap_or(false)).bind(input.status.as_deref().unwrap_or("active")).bind(scope).execute(&mut *tx).await?.last_insert_id()
     };
     tx.commit().await?;
     read(pool, result).await
@@ -224,7 +263,7 @@ async fn write_value(
     input: Child,
 ) -> Result<Value, AppError> {
     validate(&input.name, &input.slug, input.status.as_deref())?;
-    if input.description.as_ref().is_some_and(|s| s.len() > 65535) {
+    if input.description.len() > 65535 {
         return Err(AppError::BadRequest("Description too long".into()));
     }
     let mut tx = pool.begin().await?;
@@ -239,7 +278,7 @@ async fn write_value(
     }
     let result = if let Some(existing) = existing {
         let found: Option<u64> = sqlx::query_scalar(
-            "SELECT id FROM product_attribute_values WHERE id=? AND attribute_id=? FOR UPDATE",
+            "SELECT id FROM product_attributes WHERE id=? AND parent_id=? FOR UPDATE",
         )
         .bind(existing)
         .bind(attribute)
@@ -248,13 +287,66 @@ async fn write_value(
         if found.is_none() {
             return Err(AppError::NotFound);
         }
-        sqlx::query("UPDATE product_attribute_values SET name=?,slug=?,description=?,sort_order=?,status=? WHERE id=? AND attribute_id=?").bind(input.name).bind(input.slug).bind(input.description).bind(input.sort_order.unwrap_or(0)).bind(input.status.as_deref().unwrap_or("active")).bind(existing).bind(attribute).execute(&mut *tx).await?;
+        sqlx::query("UPDATE product_attributes SET name=?,slug=?,description=?,sort_order=?,status=? WHERE id=? AND parent_id=?").bind(input.name).bind(input.slug).bind(input.description).bind(input.sort_order.unwrap_or(0)).bind(input.status.as_deref().unwrap_or("active")).bind(existing).bind(attribute).execute(&mut *tx).await?;
         existing
     } else {
-        sqlx::query("INSERT INTO product_attribute_values(attribute_id,name,slug,description,sort_order,status) VALUES(?,?,?,?,?,?)").bind(attribute).bind(input.name).bind(input.slug).bind(input.description).bind(input.sort_order.unwrap_or(0)).bind(input.status.as_deref().unwrap_or("active")).execute(&mut *tx).await?.last_insert_id()
+        sqlx::query("INSERT INTO product_attributes(parent_id,code,name,slug,description,sort_order,is_variation,status,scope_product_id, input_type, sort_by) VALUES(?,?,?, ?,?, ?,FALSE,?,NULL,'select','menu_order')").bind(attribute).bind(format!("child-{}", input.slug)).bind(input.name).bind(input.slug).bind(input.description).bind(input.sort_order.unwrap_or(0)).bind(input.status.as_deref().unwrap_or("active")).execute(&mut *tx).await?.last_insert_id()
     };
     tx.commit().await?;
     read_value(pool, attribute, result).await
+}
+/// Create or replace one unified attribute-table row, validating its parent shape.
+async fn write_node(
+    pool: &MySqlPool,
+    existing: Option<u64>,
+    input: NodeInput,
+) -> Result<Value, AppError> {
+    if input.name.trim().is_empty() || input.slug.trim().is_empty() {
+        return Err(AppError::BadRequest(
+            "Attribute name and slug are required".into(),
+        ));
+    }
+    if input.description.len() > 65535 {
+        return Err(AppError::BadRequest("Description too long".into()));
+    }
+    if let Some(parent) = input.parent_id.as_deref() {
+        let parent = id(parent)?;
+        if existing == Some(parent) {
+            return Err(AppError::BadRequest(
+                "An attribute cannot parent itself".into(),
+            ));
+        }
+        return write_value(
+            pool,
+            parent,
+            existing,
+            Child {
+                name: input.name,
+                slug: input.slug,
+                description: input.description,
+                sort_order: input.sort_order,
+                status: input.status,
+            },
+        )
+        .await;
+    }
+    let code = input.code.unwrap_or_else(|| input.slug.clone());
+    write(
+        pool,
+        existing,
+        Attribute {
+            code,
+            name: input.name,
+            slug: Some(input.slug),
+            description: Some(input.description),
+            input_type: input.input_type,
+            sort_by: input.sort_by,
+            is_public: input.is_public,
+            status: input.status,
+            scope_product_id: input.scope_product_id,
+        },
+    )
+    .await
 }
 /// Read parent assignments including allowed values and defaults from their normalized relation tables.
 async fn assignments(pool: &MySqlPool, product: u64) -> Result<Value, AppError> {
@@ -329,7 +421,7 @@ async fn replace_assignments(
             if !values.insert(value) {
                 return Err(AppError::BadRequest("Duplicate value".into()));
             }
-            let found:Option<u64>=sqlx::query_scalar("SELECT id FROM product_attribute_values WHERE id=? AND attribute_id=? AND status='active' FOR UPDATE").bind(value).bind(attribute).fetch_optional(&mut *tx).await?;
+            let found:Option<u64>=sqlx::query_scalar("SELECT id FROM product_attributes WHERE id=? AND parent_id=? AND status='active' FOR UPDATE").bind(value).bind(attribute).fetch_optional(&mut *tx).await?;
             if found.is_none() {
                 return Err(AppError::BadRequest(
                     "Value does not belong to attribute".into(),
@@ -451,7 +543,7 @@ async fn replace_selections(
                 let value = id(selection.value_id.as_deref().ok_or_else(|| {
                     AppError::BadRequest("Exact selection needs value_id".into())
                 })?)?;
-                let found:Option<u64>=sqlx::query_scalar("SELECT v.attribute_value_id FROM product_attribute_value_assignments v JOIN product_attribute_assignments a ON a.id=v.product_attribute_assignment_id JOIN product_attribute_values av ON av.id=v.attribute_value_id WHERE a.product_id=? AND a.attribute_id=? AND v.attribute_value_id=? AND av.status='active' FOR UPDATE").bind(product_id).bind(attribute).bind(value).fetch_optional(&mut *tx).await?;
+                let found:Option<u64>=sqlx::query_scalar("SELECT v.attribute_value_id FROM product_attribute_value_assignments v JOIN product_attribute_assignments a ON a.id=v.product_attribute_assignment_id JOIN product_attributes av ON av.id=v.attribute_value_id AND av.parent_id=a.attribute_id WHERE a.product_id=? AND a.attribute_id=? AND v.attribute_value_id=? AND av.status='active' FOR UPDATE").bind(product_id).bind(attribute).bind(value).fetch_optional(&mut *tx).await?;
                 if found.is_none() {
                     return Err(AppError::BadRequest(
                         "Selection is outside parent allowed values".into(),
@@ -485,20 +577,54 @@ async fn replace_selections(
 async fn list(
     State(state): State<AppState>,
     Extension(actor): Extension<AuthenticatedUser>,
-    Query(page): Query<Pagination>,
+    Query(query): Query<AttributeListQuery>,
 ) -> Result<Json<Page>, AppError> {
     permission(&state.db, &actor, "products.view").await?;
+    let page = Pagination {
+        page: query.page,
+        per_page: query.per_page,
+    };
     let (page, size, offset) = page.bounds()?;
-    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM product_attributes")
+    let parent = query.parent_id.as_deref().map(id).transpose()?;
+    let (total, rows) = if let Some(parent) = parent {
+        let parent_exists: Option<u64> = sqlx::query_scalar(
+            "SELECT id FROM product_attributes WHERE id=? AND parent_id IS NULL",
+        )
+        .bind(parent)
+        .fetch_optional(&state.db)
+        .await?;
+        if parent_exists.is_none() {
+            return Err(AppError::NotFound);
+        }
+        let total: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM product_attributes WHERE parent_id=?")
+                .bind(parent)
+                .fetch_one(&state.db)
+                .await?;
+        let rows: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT {CHILD} FROM product_attributes WHERE parent_id=? ORDER BY sort_order,id LIMIT ? OFFSET ?"
+        ))
+        .bind(parent)
+        .bind(size)
+        .bind(offset)
+        .fetch_all(&state.db)
+        .await?;
+        (total, rows)
+    } else {
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM product_attributes a WHERE a.parent_id IS NULL AND NOT EXISTS (SELECT 1 FROM migration_entity_maps m WHERE m.target_entity_type='product_attributes' AND m.target_entity_id=a.id AND m.source_entity_type='wc_local_attribute')",
+        )
         .fetch_one(&state.db)
         .await?;
-    let rows: Vec<String> = sqlx::query_scalar(&format!(
-        "SELECT {ATTRIBUTE} FROM product_attributes ORDER BY id LIMIT ? OFFSET ?"
-    ))
-    .bind(size)
-    .bind(offset)
-    .fetch_all(&state.db)
-    .await?;
+        let rows: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT {ATTRIBUTE} FROM product_attributes a WHERE a.parent_id IS NULL AND NOT EXISTS (SELECT 1 FROM migration_entity_maps m WHERE m.target_entity_type='product_attributes' AND m.target_entity_id=a.id AND m.source_entity_type='wc_local_attribute') ORDER BY a.id LIMIT ? OFFSET ?"
+        ))
+        .bind(size)
+        .bind(offset)
+        .fetch_all(&state.db)
+        .await?;
+        (total, rows)
+    };
     Ok(Json(Page {
         items: rows.into_iter().map(decode).collect::<Result<_, _>>()?,
         pagination: PageInfo {
@@ -519,11 +645,11 @@ async fn values(
     read(&state.db, id).await?;
     let (page, size, offset) = page.bounds()?;
     let total: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM product_attribute_values WHERE attribute_id=?")
+        sqlx::query_scalar("SELECT COUNT(*) FROM product_attributes WHERE parent_id=?")
             .bind(id)
             .fetch_one(&state.db)
             .await?;
-    let rows:Vec<String>=sqlx::query_scalar(&format!("SELECT {CHILD} FROM product_attribute_values WHERE attribute_id=? ORDER BY sort_order,id LIMIT ? OFFSET ?")).bind(id).bind(size).bind(offset).fetch_all(&state.db).await?;
+    let rows:Vec<String>=sqlx::query_scalar(&format!("SELECT {CHILD} FROM product_attributes WHERE parent_id=? ORDER BY sort_order,id LIMIT ? OFFSET ?")).bind(id).bind(size).bind(offset).fetch_all(&state.db).await?;
     Ok(Json(Page {
         items: rows.into_iter().map(decode).collect::<Result<_, _>>()?,
         pagination: PageInfo {
@@ -547,7 +673,7 @@ async fn remove(pool: &MySqlPool, attribute: u64, value: Option<u64>) -> Result<
     }
     if let Some(value) = value {
         let exists: Option<u64> = sqlx::query_scalar(
-            "SELECT id FROM product_attribute_values WHERE id=? AND attribute_id=? FOR UPDATE",
+            "SELECT id FROM product_attributes WHERE id=? AND parent_id=? FOR UPDATE",
         )
         .bind(value)
         .bind(attribute)
@@ -562,13 +688,13 @@ async fn remove(pool: &MySqlPool, attribute: u64, value: Option<u64>) -> Result<
                 "Attribute value is assigned; detach it first".into(),
             ));
         }
-        sqlx::query("DELETE FROM product_attribute_values WHERE id=? AND attribute_id=?")
+        sqlx::query("DELETE FROM product_attributes WHERE id=? AND parent_id=?")
             .bind(value)
             .bind(attribute)
             .execute(&mut *tx)
             .await?;
     } else {
-        let used:i64=sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM product_attribute_values WHERE attribute_id=?)+(SELECT COUNT(*) FROM product_attribute_assignments WHERE attribute_id=?)+(SELECT COUNT(*) FROM product_variant_attribute_values WHERE attribute_id=?)").bind(attribute).bind(attribute).bind(attribute).fetch_one(&mut *tx).await?;
+        let used:i64=sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM product_attributes WHERE parent_id=?)+(SELECT COUNT(*) FROM product_attribute_assignments WHERE attribute_id=?)+(SELECT COUNT(*) FROM product_variant_attribute_values WHERE attribute_id=?)").bind(attribute).bind(attribute).bind(attribute).fetch_one(&mut *tx).await?;
         if used != 0 {
             return Err(AppError::Conflict(
                 "Attribute has values or assignments; detach them first".into(),
@@ -597,10 +723,10 @@ async fn detail(
 async fn create(
     State(state): State<AppState>,
     Extension(actor): Extension<AuthenticatedUser>,
-    Payload(input): Payload<Attribute>,
+    Payload(input): Payload<NodeInput>,
 ) -> Result<Json<Value>, AppError> {
     permission(&state.db, &actor, "products.update").await?;
-    Ok(Json(write(&state.db, None, input).await?))
+    Ok(Json(write_node(&state.db, None, input).await?))
 }
 
 /// Replace mutable attribute definition fields.
@@ -608,10 +734,10 @@ async fn replace(
     State(state): State<AppState>,
     Extension(actor): Extension<AuthenticatedUser>,
     Path(id): Path<u64>,
-    Payload(input): Payload<Attribute>,
+    Payload(input): Payload<NodeInput>,
 ) -> Result<Json<Value>, AppError> {
     permission(&state.db, &actor, "products.update").await?;
-    Ok(Json(write(&state.db, Some(id), input).await?))
+    Ok(Json(write_node(&state.db, Some(id), input).await?))
 }
 
 /// Delete an unassigned attribute without cascading business relations.

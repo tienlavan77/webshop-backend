@@ -2,6 +2,14 @@
 
 Ngày đối chiếu: 12/12/2026. Đây là kế hoạch thiết kế, chưa phải cấu hình được CLI thực thi. Không thay schema, chạy import hoặc sửa dữ liệu theo tài liệu này ở bước lập kế hoạch.
 
+## Cập nhật thiết kế attributes ngày 14/12/2026
+
+Kế hoạch đích đã đổi: gộp `product_attribute_values` vào `product_attributes`, dùng `parent_id` phân biệt cha/con. Cha name/slug lấy attribute_label/attribute_name; con name/slug lấy terms.name/terms.slug. Các mục inventory 44 bảng và schema hai bảng phía dưới mô tả baseline hiện tại, không còn là thiết kế cuối cho attributes.
+
+Ánh xạ mới: [attributes.md](attributes.md). Schema 13 cột, quy trình bốn bước, thứ tự root→child→assignments→allowed/default→variant selections và kế hoạch nâng cấp FK/mapping an toàn: [woo-attribute.md](../migrate-wordpress/thucong/woo-attribute.md).
+
+Chưa đổi migrations, manifest runtime, code hoặc dữ liệu trong bước cập nhật kế hoạch này.
+
 ## 1. Phạm vi và căn cứ
 
 - Schema chuẩn: toàn bộ `migrations/*.up.sql`, tính cả các ALTER đến `20261215004000`; có **44 bảng ứng dụng**. `_sqlx_migrations` là bảng SQLx tự quản, xử lý riêng ở cuối tài liệu.
@@ -41,6 +49,22 @@ Mỗi hợp đồng bảng phải khai báo:
 Mapping chỉ gọi transformer Rust đã đăng ký và kiểm tra kiểu; không chạy SQL/script tùy ý từ file cấu hình. Engine chịu trách nhiệm query có bind, transaction, resolve ID, validation và audit. Nghiệp vụ tiền, wildcard attribute, lịch sử đơn hàng vẫn cần transformer chuyên biệt.
 
 ## 3. Quy tắc dùng chung
+
+### Nguyên tắc tiếp tục migration theo từng bản ghi
+
+Một bản ghi lỗi không được làm dừng toàn bộ module nếu có cách chuyển đổi xác định và không chiếm nhầm dữ liệu khác:
+
+| Tình huống | Cách xử lý chung |
+|---|---|
+| Khóa nghiệp vụ bị trùng nhưng có namespace fallback ổn định | Tạo bản sao đích bằng source ID/namespace đã khai báo, giữ giá trị nguồn trong warning và mapping; không gộp vào bản ghi khác |
+| Trường tùy chọn thiếu/rỗng hoặc giá trị không hợp lệ nhưng schema có default nghiệp vụ | Dùng default đã ghi trong contract, phân biệt `NULL`, rỗng, `0`, `false`; ghi warning và giữ source bất biến |
+| Không có giá trị bắt buộc và không có default hợp lệ | Deferred riêng bản ghi, ghi source ID/lý do, tiếp tục các bản ghi độc lập |
+| Fallback cũng trùng, quá dài hoặc không hợp lệ | Deferred riêng bản ghi; không cắt, không sinh hậu tố ngẫu nhiên, không dừng cả batch |
+| Quan hệ bắt buộc không resolve được | Deferred entity và các quan hệ phụ thuộc; chỉ dừng module nếu không thể cô lập transaction hoặc schema |
+| Mapping/target đã tồn tại nhưng fingerprint hoặc ownership khác | Conflict của bản ghi; không ghi đè hay nhận ownership; các entity độc lập vẫn tiếp tục |
+| Lỗi schema, transaction, connection hoặc constraint toàn module | Dừng module và rollback transaction; không báo module hoàn tất |
+
+`deferred`, `warning` và `conflict` phải xuất hiện trong report với source ID. Confirm vẫn commit các bản ghi hợp lệ trong transaction module; preflight không ghi target. Quy tắc này không cho phép tự gộp user, order hoặc payment chỉ vì trùng email/mã.
 
 | Tình huống | Cách xử lý |
 |---|---|
@@ -175,6 +199,22 @@ Không có nguồn thương hiệu → không tạo dòng, products.brand_id=NUL
 Nguồn posts product, postmeta, taxonomy product_type/product_visibility, wc_product_meta_lookup chỉ là nguồn kiểm tra chéo với meta chính. title/name, post_name/slug, product_code theo policy ổn định; brand_id qua brands; trạng thái/visibility/is_featured theo taxonomy và trạng thái WP; timestamps theo nguồn.
 
 Tên/slug rỗng fallback `WordPress product <ID>` / `wp-product-<ID>` có warning; không đổi dữ liệu WP. Không dùng SKU biến thể như product_code nếu chưa xác lập identity. product_type không hỗ trợ phải báo rõ, không mặc định mọi loại thành simple. description không ghi nội dung mới; excerpt/body vào contents. Trùng code/slug báo lỗi. Hiện có importer core/meta/body, cần audit thêm loại sản phẩm và cột chưa bao phủ.
+
+#### Điều kiện xử lý collision sản phẩm
+
+Hợp đồng chi tiết: [products-collisions.md](../../mapping-wp/tables/products-collisions.md).
+
+| Trường hợp | Policy |
+|---|---|
+| Mapping đúng, fingerprint và target đã đối soát khớp | existing, không tạo lại |
+| Chưa map nhưng code/slug/SKU mặc định trùng | Tạo bản sao với `wp-product-<WP_ID>` và `wp-product-<WP_ID>-default`; ghi warning và giữ source value |
+| Trùng khóa có mapping nguồn khác | Không tự gộp hoặc nhận ownership |
+| Code/slug trỏ nhiều target | ambiguous_identity; dừng |
+| Mất mapping của lần import cũ | Recovery riêng chỉ khi có bằng chứng provenance và aggregate khớp |
+| Đổi database nguồn | Không tự dùng lại identity cũ; cần xác minh continuity |
+| Source hoặc target đã đổi | Conflict; không ghi đè |
+
+Đây là nguyên tắc xử lý: lỗi khóa của một dòng được giải quyết bằng identity bản sao ổn định theo WP ID, không dừng toàn bộ batch; thiếu trường dùng default đã khai báo và ghi warning. Nếu fallback vẫn không hợp lệ/trùng, deferred riêng dòng và tiếp tục batch. Chỉ dừng module khi lỗi transaction/schema hoặc quan hệ bắt buộc không thể cô lập an toàn. Preflight chỉ báo kế hoạch, confirm mới ghi; không sửa WordPress để hợp code.
 
 ### 4.17. `product_variants`
 
@@ -409,3 +449,7 @@ Preflight phải phân biệt `ready`, `pending_prerequisite`, `invalid`, `exclu
 ## 9. Kết quả của bước lập kế hoạch
 
 Tài liệu này bao phủ cách xử lý từng bảng hiện hành, gồm bảng nhập WP, seed, runtime và audit. Bước tiếp theo là viết hợp đồng cột chi tiết có thể kiểm tra bằng máy rồi mới triển khai engine/importer theo từng nhóm. **Chưa có engine khai báo mới được triển khai chỉ bởi việc tạo tài liệu này.**
+
+## 10. Theo dõi triển khai
+
+13/12/2026: đã thêm registry inventory 44 bảng/482 cột và chính sách nhúng trong CLI, kiểm tra target/mapping, phân loại pending prerequisite, chẩn đoán identity nguồn, cùng đối soát ownership profile/address của users. Chưa hoàn tất field engine hoặc hợp đồng source-to-column cho toàn bộ bảng. Xem phạm vi chính xác và lệnh kiểm tra tại [implementation.md](implementation.md).

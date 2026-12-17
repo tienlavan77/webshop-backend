@@ -2,9 +2,49 @@
 //! Import đầy đủ user/customer với profile, address và RBAC.
 use super::{
     super::{report::MigrationReport, source::WordPressSource},
-    common, user_source,
+    common, user_source, user_target,
 };
+use sha2::{Digest, Sha256};
 use sqlx::MySqlPool;
+use std::collections::BTreeMap;
+
+/// Materialize verified WordPress role definitions without copying capabilities into API permissions.
+async fn persist_role_definitions(
+    tx: &mut sqlx::Transaction<'_, sqlx::MySql>,
+    definitions: &BTreeMap<String, String>,
+    warnings: &mut Vec<String>,
+    confirm: bool,
+) -> Result<BTreeMap<String, u64>, String> {
+    let mut roles = BTreeMap::new();
+    for (key, name) in definitions {
+        let target: Option<u64> =
+            sqlx::query_scalar("SELECT id FROM roles WHERE role_key=? LIMIT 1")
+                .bind(key)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(common::db_error)?;
+        let id = if let Some(id) = target {
+            id
+        } else if confirm {
+            sqlx::query("INSERT INTO roles(role_key,name,description) VALUES (?,?,?)")
+                .bind(key)
+                .bind(name)
+                .bind("Imported WordPress role; capabilities are not Webshop API permissions")
+                .execute(&mut **tx)
+                .await
+                .map_err(common::db_error)?
+                .last_insert_id()
+        } else {
+            0
+        };
+        if id == 0 {
+            warnings.push(format!("role {key}: pending role definition"));
+        } else {
+            roles.insert(key.clone(), id);
+        }
+    }
+    Ok(roles)
+}
 
 /// Import identities and all approved profile/address fields atomically.
 pub async fn import_users(
@@ -13,6 +53,9 @@ pub async fn import_users(
     confirm: bool,
 ) -> Result<MigrationReport, String> {
     let (users, audit) = user_source::load(source).await?;
+    let role_definitions = user_source::role_definitions(source)
+        .await
+        .unwrap_or_default();
     let run_id = uuid::Uuid::new_v4().to_string();
     let mut report = MigrationReport {
         run_id: run_id.clone(),
@@ -20,7 +63,14 @@ pub async fn import_users(
         checked: users.len() as u64,
         ..Default::default()
     };
+    let mut user_warnings = Vec::new();
     let mut tx = target.begin().await.map_err(common::db_error)?;
+    sqlx::query("SELECT wp_user_id,duplicate FROM users WHERE 1=0")
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|_| {
+            "users identity extension migration is missing; run webshop migrate".to_string()
+        })?;
     sqlx::query(
         "SELECT nickname,user_nicename,salutation,company_industry FROM user_profiles WHERE 1=0",
     )
@@ -28,15 +78,32 @@ pub async fn import_users(
     .await
     .map_err(|_| "run webshop migrate: user profile extension migration is missing".to_string())?;
     sqlx::query("SELECT first_name,last_name,company_name,email,fax,address_line_2,city FROM user_addresses WHERE 1=0").fetch_all(&mut *tx).await.map_err(|_|"run webshop migrate: user address extension migration is missing".to_string())?;
-    let customer: u64 = sqlx::query_scalar("SELECT id FROM roles WHERE role_key='customer'")
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(common::db_error)?;
-    let admin: Option<u64> = sqlx::query_scalar("SELECT id FROM roles WHERE role_key='admin'")
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(common::db_error)?;
+    let role_map =
+        persist_role_definitions(&mut tx, &role_definitions, &mut user_warnings, confirm).await?;
+    let collation: String = sqlx::query_scalar("SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND COLUMN_NAME='username'")
+        .fetch_one(&mut *tx).await.map_err(common::db_error)?;
+    // Only the schema-owned collation is interpolated; credentials/source values are always bound.
+    if !collation.starts_with("utf8mb4_")
+        || !collation
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err("users.username has an unsupported collation; no imports authorized".into());
+    }
+    let mut usernames = BTreeMap::new();
+    for user in &users {
+        user_source::validate_identity(user)?;
+        let key: String = sqlx::query_scalar(&format!("SELECT HEX(WEIGHT_STRING(CAST(? AS CHAR CHARACTER SET utf8mb4) COLLATE {collation} AS CHAR(100)))"))
+            .bind(&user.username).fetch_one(&mut *tx).await.map_err(common::db_error)?;
+        if let Some(other) = usernames.insert(key, user.id) {
+            return Err(format!(
+                "user source ID {}: duplicate source username under target collation with source ID {other}; source values preserved",
+                user.id
+            ));
+        }
+    }
     for user in users {
+        let roles = user_source::role_keys(&user, source.prefix()).unwrap_or_default();
         let hash = user_source::identity_hash(&user);
         let mapped = common::existing(
             &mut *tx,
@@ -47,7 +114,25 @@ pub async fn import_users(
             &hash,
         )
         .await?;
+        if let Some(id) = mapped {
+            let identity: (String, String, Option<u64>, Option<String>) =
+                sqlx::query_as("SELECT username,email,wp_user_id,wp_source_system FROM users WHERE id=? FOR UPDATE")
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(common::db_error)?;
+            if (identity.2 != Some(user.id) || identity.3.as_deref() != Some(source.identity()))
+                && (identity.0 != user.username || identity.1 != user.email)
+            {
+                return Err(format!(
+                    "user source ID {}: mapped target ID {id} identity fields differ; target data and mapping preserved",
+                    user.id
+                ));
+            }
+        }
         // Check read-only preflight too; never adopt an account by matching identity fields.
+        let mut duplicate_of = None;
+        let mut destination_username = user.username.clone();
         if mapped.is_none() {
             let collision: Option<u64> =
                 sqlx::query_scalar("SELECT id FROM users WHERE username=? LIMIT 1")
@@ -56,17 +141,32 @@ pub async fn import_users(
                     .await
                     .map_err(common::db_error)?;
             if let Some(id) = collision {
-                return Err(format!(
-                    "user source ID {}: target username collision with target ID {id}; no mapping for this source. Automatic account merge is refused; duplicate emails are allowed",
-                    user.id
-                ));
+                let source_tag = format!("{:x}", Sha256::digest(source.identity().as_bytes()));
+                destination_username = format!("wp-{}-{}", &source_tag[..12], user.id);
+                if destination_username.chars().count() > 100 {
+                    destination_username.truncate(100);
+                }
+                let occupied: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM users WHERE username=? LIMIT 1)",
+                )
+                .bind(&destination_username)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(common::db_error)?;
+                if occupied {
+                    user_warnings.push(format!("user source ID {}: duplicate username fallback {} is occupied; record deferred", user.id, destination_username));
+                    report.errors += 1;
+                    continue;
+                }
+                duplicate_of = Some(id);
+                user_warnings.push(format!("user source ID {}: username collision with target ID {}; created copy username {}", user.id, id, destination_username));
             }
         }
         let uid = if let Some(id) = mapped {
             report.existing += 1;
             id
         } else if confirm {
-            let id=sqlx::query("INSERT INTO users (username,email,password_hash,is_active,account_status,created_at,updated_at) VALUES (?,?,?,?,?,?,?)").bind(&user.username).bind(&user.email).bind(&user.password).bind(user.status==0).bind(if user.status==0{"active"}else{"blocked"}).bind(user.registered).bind(user.registered).execute(&mut *tx).await.map_err(common::db_error)?.last_insert_id();
+            let id=sqlx::query("INSERT INTO users (username,email,password_hash,is_active,account_status,created_at,updated_at,wp_user_id,duplicate) VALUES (?,?,?,?,?,?,?,?,?)").bind(&destination_username).bind(&user.email).bind(&user.password).bind(user.status==0).bind(if user.status==0{"active"}else{"blocked"}).bind(user.registered).bind(user.registered).bind(user.id).bind(duplicate_of).execute(&mut *tx).await.map_err(common::db_error)?.last_insert_id();
             common::save(
                 &mut *tx,
                 source.identity(),
@@ -84,67 +184,39 @@ pub async fn import_users(
             0
         };
         let profile = user_source::profile(&user)?;
-        let profile_hash = common::fingerprint(&profile)?;
-        if confirm {
-            sqlx::query("INSERT INTO user_profiles (user_id,first_name,last_name,full_name,phone,company_name,company_industry,tax_number,salutation,website,bio,locale,nickname,user_nicename) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE first_name=COALESCE(NULLIF(VALUES(first_name),''),first_name),last_name=COALESCE(NULLIF(VALUES(last_name),''),last_name),full_name=COALESCE(NULLIF(VALUES(full_name),''),full_name),phone=COALESCE(NULLIF(VALUES(phone),''),phone),company_name=COALESCE(NULLIF(VALUES(company_name),''),company_name),company_industry=COALESCE(NULLIF(VALUES(company_industry),''),company_industry),tax_number=COALESCE(NULLIF(VALUES(tax_number),''),tax_number),salutation=COALESCE(NULLIF(VALUES(salutation),''),salutation),website=COALESCE(NULLIF(VALUES(website),''),website),bio=COALESCE(NULLIF(VALUES(bio),''),bio),locale=COALESCE(NULLIF(VALUES(locale),''),locale),nickname=COALESCE(NULLIF(VALUES(nickname),''),nickname),user_nicename=COALESCE(NULLIF(VALUES(user_nicename),''),user_nicename)").bind(uid).bind(profile["first_name"].clone()).bind(profile["last_name"].clone()).bind(profile["full_name"].clone()).bind(profile["phone"].clone()).bind(profile["company_name"].clone()).bind(profile["company_industry"].clone()).bind(profile["tax_number"].clone()).bind(profile["salutation"].clone()).bind(profile["website"].clone()).bind(profile["bio"].clone()).bind(profile["locale"].clone()).bind(profile["nickname"].clone()).bind(profile["user_nicename"].clone()).execute(&mut *tx).await.map_err(common::db_error)?;
-            common::save(
-                &mut *tx,
-                source.identity(),
-                "user_profile_v2",
-                user.id,
-                "user_profiles",
-                uid,
-                &profile_hash,
-                &run_id,
-            )
-            .await
-            .ok();
-        }
+        user_target::profile(
+            &mut tx,
+            source.identity(),
+            user.id,
+            uid,
+            &profile,
+            confirm,
+            &run_id,
+        )
+        .await?;
         for kind in ["billing", "shipping"] {
             if let Some(fields) = user_source::address(&user, kind)? {
-                if confirm {
-                    let address_id: Option<u64> = sqlx::query_scalar("SELECT id FROM user_addresses WHERE user_id=? AND address_type=? ORDER BY is_default DESC,id ASC LIMIT 1 FOR UPDATE")
-                        .bind(uid).bind(kind).fetch_optional(&mut *tx).await.map_err(common::db_error)?;
-                    let values = [
-                        ("first_name", fields["first_name"].clone()),
-                        ("last_name", fields["last_name"].clone()),
-                        ("recipient_name", fields["recipient_name"].clone()),
-                        ("company_name", fields["company_name"].clone()),
-                        ("email", fields["email"].clone()),
-                        ("phone", fields["phone"].clone()),
-                        ("fax", fields["fax"].clone()),
-                        ("address_line", fields["address_line"].clone()),
-                        ("address_line_2", fields["address_line_2"].clone()),
-                        ("city", fields["city"].clone()),
-                        ("province", fields["province"].clone()),
-                        ("country_code", fields["country_code"].clone()),
-                        ("postal_code", fields["postal_code"].clone()),
-                    ];
-                    let id = if let Some(id) = address_id {
-                        id
-                    } else {
-                        sqlx::query("INSERT INTO user_addresses (user_id,address_type,is_default) VALUES (?,?,?)")
-                            .bind(uid).bind(kind).bind(kind=="billing").execute(&mut *tx).await.map_err(common::db_error)?.last_insert_id()
-                    };
-                    for (name, value) in values {
-                        let sql = format!(
-                            "UPDATE user_addresses SET {name}=COALESCE(NULLIF(?,''),{name}) WHERE id=?"
-                        );
-                        sqlx::query(&sql)
-                            .bind(value)
-                            .bind(id)
-                            .execute(&mut *tx)
-                            .await
-                            .map_err(common::db_error)?;
-                    }
-                }
+                user_target::address(
+                    &mut tx,
+                    source.identity(),
+                    user.id,
+                    uid,
+                    kind,
+                    &fields,
+                    confirm,
+                    &run_id,
+                )
+                .await?;
+            } else {
+                user_target::absent_address(&mut tx, source.identity(), user.id, kind).await?;
             }
         }
         if confirm {
-            sqlx::query("INSERT INTO user_roles (user_id,role_id) VALUES (?,?) ON DUPLICATE KEY UPDATE user_id=VALUES(user_id)").bind(uid).bind(customer).execute(&mut *tx).await.map_err(common::db_error)?;
-            if user_source::roles(&user, source.prefix())?.contains("admin") {
-                if let Some(role) = admin {
+            for key in roles {
+                if let Some(role) = role_map.get(&key) {
                     sqlx::query("INSERT INTO user_roles (user_id,role_id) VALUES (?,?) ON DUPLICATE KEY UPDATE user_id=VALUES(user_id)").bind(uid).bind(role).execute(&mut *tx).await.map_err(common::db_error)?;
+                } else {
+                    user_warnings.push(format!("user source ID {}: role {key} has no verified definition; membership skipped", user.id));
                 }
             }
         }
@@ -158,5 +230,6 @@ pub async fn import_users(
     } else {
         tx.rollback().await.map_err(common::db_error)?
     }
+    report.user_warnings = Some(user_warnings);
     Ok(report)
 }

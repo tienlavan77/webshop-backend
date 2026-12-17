@@ -260,26 +260,10 @@ async fn resolve_meta(
         meta.image_library
             .push(reference(conn, source.identity(), "attachments", *sid, "media_files").await?);
     }
-    for (sid, taxonomy_id, taxonomy, _) in &item.terms {
-        let id = reference(
-            conn,
-            source.identity(),
-            "term_taxonomy",
-            *taxonomy_id,
-            "terms",
-        )
-        .await?;
-        let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM terms WHERE id=? AND source_system=? AND source_id=? AND source_taxonomy=?)")
-            .bind(id).bind(source.identity()).bind(sid.to_string()).bind(taxonomy).fetch_one(&mut *conn).await.map_err(common::db_error)?;
-        if !valid {
-            return Err("product category/tag mapping conflicts".into());
-        }
-        if taxonomy == "product_cat" {
-            meta.category_ids.push(id);
-        } else {
-            meta.tag_ids.push(id);
-        }
-    }
+    // Product category/tag assignments are intentionally deferred to the next phase.
+    // Keep the read model empty in this phase; never require term mappings here.
+    meta.category_ids.clear();
+    meta.tag_ids.clear();
     meta.category_ids.sort_unstable();
     meta.category_ids.dedup();
     meta.tag_ids.sort_unstable();
@@ -488,32 +472,7 @@ pub(super) async fn reconcile(
         }
     }
     let content_pending = content(conn, id, item, confirm).await?;
-    // Add only missing links; existing conflicting business links are never replaced.
-    for (_, taxonomy_id, taxonomy, order) in &item.terms {
-        let term = reference(
-            conn,
-            source.identity(),
-            "term_taxonomy",
-            *taxonomy_id,
-            "terms",
-        )
-        .await?;
-        let old: Option<(i32,Option<String>,Option<String>,Option<String>)> = sqlx::query_as("SELECT sort_order,source_system,source_object_id,source_taxonomy_id FROM term_assignments WHERE term_id=? AND entity_type='product' AND entity_id=? FOR UPDATE")
-            .bind(term).bind(id).fetch_optional(&mut *conn).await.map_err(common::db_error)?;
-        let expected = (
-            *order,
-            Some(source.identity().into()),
-            Some(item.id.to_string()),
-            Some(taxonomy_id.to_string()),
-        );
-        if old.as_ref().is_some_and(|old| old != &expected) {
-            return Err(format!("{taxonomy} assignment conflicts"));
-        }
-        if old.is_none() && confirm {
-            sqlx::query("INSERT INTO term_assignments (term_id,entity_type,entity_id,sort_order,source_system,source_object_id,source_taxonomy_id) VALUES (?,'product',?,?,?,?,?)")
-                .bind(term).bind(id).bind(order).bind(source.identity()).bind(item.id.to_string()).bind(taxonomy_id.to_string()).execute(&mut *conn).await.map_err(common::db_error)?;
-        }
-    }
+    // Product term_assignments are a later phase; this phase only handles meta/content/images.
     let mut images = vec![];
     for image in meta
         .feature_image_id

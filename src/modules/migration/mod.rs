@@ -4,6 +4,8 @@
 pub mod extractor;
 pub mod importer;
 pub mod mapping;
+pub mod policy;
+pub mod registry;
 pub mod report;
 pub mod source;
 pub mod transformer;

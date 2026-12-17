@@ -1,0 +1,96 @@
+# Executable media contract: only registered Rust transformers are permitted.
+version = 1
+table = "media_files"
+namespace = "attachments"
+on_record_error = "report_and_continue"
+
+[[fields]]
+target = "id"
+nullable = false
+default = "generated"
+source = "generated"
+transform = "auto_id"
+
+[[fields]]
+target = "file_name"
+nullable = false
+default = "wp-attachment-<source_id>"
+source = "postmeta._wp_attached_file"
+transform = "filename"
+
+[[fields]]
+target = "source_url"
+nullable = true
+default = "null"
+source = "posts.guid"
+transform = "url"
+
+[[fields]]
+target = "mime_type"
+nullable = true
+default = "null"
+source = "posts.post_mime_type"
+transform = "optional_150"
+
+[[fields]]
+target = "title"
+nullable = true
+default = "null"
+source = "posts.post_title"
+transform = "optional_255"
+
+[[fields]]
+target = "alt"
+nullable = true
+default = "null"
+source = "postmeta._wp_attachment_image_alt"
+transform = "optional_text"
+
+[[fields]]
+target = "status"
+nullable = false
+default = "active"
+source = "posts.post_status"
+transform = "status"
+
+[[fields]]
+target = "uploaded_by"
+nullable = true
+default = "null"
+source = "posts.post_author"
+transform = "user_reference"
+
+[[fields]]
+target = "created_at"
+nullable = false
+default = "1970-01-01 00:00:01 UTC"
+source = "posts.post_date_gmt"
+transform = "created_utc"
+
+[[fields]]
+target = "updated_at"
+nullable = false
+default = "normalized_created_at"
+source = "posts.post_modified_gmt"
+transform = "modified_utc"
+
+[[fields]]
+target = "deleted_at"
+nullable = true
+default = "null"
+source = "posts.post_status"
+transform = "deleted_utc"
+
+[[fields]]
+target = "source_system"
+nullable = false
+default = "required_runtime_identity"
+source = "runtime.source_identity"
+transform = "identity"
+
+[[fields]]
+target = "source_id"
+nullable = false
+default = "required_source_id"
+source = "posts.ID"
+transform = "source_id"

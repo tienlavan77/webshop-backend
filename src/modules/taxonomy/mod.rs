@@ -85,6 +85,7 @@ pub fn shop_routes(state: AppState) -> Router<AppState> {
             authenticate_with_app_state,
         ))
 }
+
 /// Parse taxonomy owner IDs consistently across parent/image/assignment contracts.
 fn identifier(value: &str) -> Result<u64, AppError> {
     value

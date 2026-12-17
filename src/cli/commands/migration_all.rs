@@ -3,7 +3,12 @@
 
 use super::{migration_config::ConfigLocation, wordpress_migration};
 use crate::modules::migration::{
-    MigrationModule, MigrationOrchestrator, report::MigrationReport, source::WordPressSource,
+    MigrationModule, MigrationOrchestrator,
+    policy::{self, ValidationState},
+    registry,
+    report::MigrationReport,
+    source::SourceLocation,
+    source::WordPressSource,
 };
 use clap::Args;
 use serde::Serialize;
@@ -34,6 +39,11 @@ struct Step {
 struct BatchReport {
     confirm: bool,
     source_system: String,
+    source_connection: Option<SourceLocation>,
+    mapping_policy_version: u32,
+    mapping_registry_checksum: String,
+    field_engine_complete: bool,
+    mapping_sources: Vec<MappingSource>,
     source_tables: Vec<String>,
     post_types: BTreeMap<String, i64>,
     tables_without_importer: Vec<String>,
@@ -41,8 +51,44 @@ struct BatchReport {
     notes: Vec<String>,
     results: Vec<MigrationReport>,
     failures: BTreeMap<String, String>,
+    pending_prerequisites: BTreeMap<String, String>,
+    validation: BTreeMap<String, ValidationState>,
     not_attempted: Vec<String>,
     complete: bool,
+}
+
+/// Existing mapping namespaces are reported without guessing whether a database copy is the same site.
+#[derive(Debug, Serialize)]
+struct MappingSource {
+    source_system: String,
+    mappings: i64,
+    selected: bool,
+}
+
+/// Inspect provenance read-only before import, keeping renamed databases separate from previous sources.
+async fn inspect_mapping_sources(
+    target: &MySqlPool,
+    report: &mut BatchReport,
+) -> Result<(), Error> {
+    let sources: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT source_system,COUNT(*) FROM migration_entity_maps GROUP BY source_system ORDER BY source_system",
+    ).fetch_all(target).await?;
+    report.mapping_sources = sources
+        .into_iter()
+        .map(|(identity, mappings)| MappingSource {
+            selected: identity == report.source_system,
+            source_system: identity,
+            mappings,
+        })
+        .collect();
+    if !report.mapping_sources.is_empty() && !report.mapping_sources.iter().any(|s| s.selected) {
+        eprintln!(
+            "[source_identity_changed] No mappings for selected source {}; other source identities exist. Database copies are not automatically merged.",
+            report.source_system
+        );
+        report.notes.push("[source_identity_changed] Target contains mappings for other source identities but none for this connection. Host, port, database and prefix define identity. Existing mappings were not reused or rewritten. A copied database is a separate source until continuity is explicitly verified; username/slug collisions remain errors.".into());
+    }
+    Ok(())
 }
 
 /// Choose importers by source content, avoiding duplicate customer and order aggregate imports.
@@ -58,15 +104,28 @@ fn plan(tables: &BTreeSet<String>, kinds: &BTreeMap<String, i64>) -> Vec<Step> {
         (
             has("attachment"),
             MigrationModule::Media,
-            &["posts", "postmeta"],
+            &["posts", "postmeta", "users", "options"],
         ),
         (
             tables.contains("terms"),
             MigrationModule::Taxonomy,
-            &["terms", "term_taxonomy", "term_relationships"],
+            &["terms", "term_taxonomy"],
         ),
         (
-            has("post") || has("page"),
+            has("post")
+                || has("page")
+                || kinds.keys().any(|k| {
+                    ![
+                        "revision",
+                        "attachment",
+                        "product",
+                        "product_variation",
+                        "shop_order",
+                        "shop_order_refund",
+                        "nav_menu_item",
+                    ]
+                    .contains(&k.as_str())
+                }),
             MigrationModule::Cms,
             &[
                 "posts",
@@ -74,6 +133,8 @@ fn plan(tables: &BTreeSet<String>, kinds: &BTreeMap<String, i64>) -> Vec<Step> {
                 "term_relationships",
                 "term_taxonomy",
                 "users",
+                "terms",
+                "options",
             ],
         ),
         (
@@ -236,6 +297,11 @@ async fn discover(source: &WordPressSource, confirm: bool) -> Result<BatchReport
     Ok(BatchReport {
         confirm,
         source_system: source.identity().into(),
+        source_connection: Some(source.location().clone()),
+        mapping_policy_version: policy::policies().map_err(std::io::Error::other)?.version,
+        mapping_registry_checksum: registry::checksum(),
+        field_engine_complete: false,
+        mapping_sources: vec![],
         source_tables: tables.into_iter().collect(),
         post_types,
         tables_without_importer,
@@ -243,6 +309,8 @@ async fn discover(source: &WordPressSource, confirm: bool) -> Result<BatchReport
         notes,
         results: vec![],
         failures: BTreeMap::new(),
+        pending_prerequisites: BTreeMap::new(),
+        validation: BTreeMap::new(),
         not_attempted: vec![],
         complete: false,
     })
@@ -285,8 +353,6 @@ async fn validate_target(target: &MySqlPool, steps: &[Step]) -> Result<(), Error
                 "product_meta",
                 "contents",
                 "product_images",
-                "terms",
-                "term_assignments",
                 "media_files",
             ],
             MigrationModule::Variants => &["products", "product_variants"],
@@ -294,7 +360,6 @@ async fn validate_target(target: &MySqlPool, steps: &[Step]) -> Result<(), Error
                 "products",
                 "product_variants",
                 "product_attributes",
-                "product_attribute_values",
                 "product_attribute_assignments",
                 "product_attribute_value_assignments",
                 "product_variant_attribute_values",
@@ -342,6 +407,12 @@ async fn validate_target(target: &MySqlPool, steps: &[Step]) -> Result<(), Error
         )
         .into());
     }
+    let registry = registry::load().map_err(std::io::Error::other)?;
+    let modules: Vec<_> = steps.iter().map(|step| step.module.as_str()).collect();
+    registry
+        .validate_target(target, &registry.for_modules(&modules))
+        .await
+        .map_err(std::io::Error::other)?;
     Ok(())
 }
 
@@ -371,10 +442,35 @@ where
             step.module.as_str()
         );
         match import(step.module, report.confirm).await {
-            Ok(result) => report.results.push(result),
+            Ok(result) => {
+                let partial = result.media.as_ref().is_some_and(|m| !m.complete)
+                    || result.terms.as_ref().is_some_and(|t| !t.complete)
+                    || result.cms.as_ref().is_some_and(|c| !c.complete)
+                    || result.product.as_ref().is_some_and(|p| !p.complete);
+                report.validation.insert(
+                    step.module.as_str().into(),
+                    if partial {
+                        ValidationState::Invalid
+                    } else {
+                        ValidationState::Ready
+                    },
+                );
+                if partial {
+                    report.failures.insert(step.module.as_str().into(), "Partial module; independent records continued; inspect the module issues in results (media/terms/cms/product)".into());
+                }
+                report.results.push(result);
+            }
             Err(error) => {
                 eprintln!("{} failed: {error}", step.module.as_str());
-                report.failures.insert(step.module.as_str().into(), error);
+                let state = policy::validation_state(&error);
+                report.validation.insert(step.module.as_str().into(), state);
+                if state == ValidationState::PendingPrerequisite {
+                    report
+                        .pending_prerequisites
+                        .insert(step.module.as_str().into(), error);
+                } else {
+                    report.failures.insert(step.module.as_str().into(), error);
+                }
                 if report.confirm {
                     report.not_attempted = report.plan[index + 1..]
                         .iter()
@@ -385,7 +481,9 @@ where
             }
         }
     }
-    report.complete = report.failures.is_empty() && report.not_attempted.is_empty();
+    report.complete = report.failures.is_empty()
+        && report.pending_prerequisites.is_empty()
+        && report.not_attempted.is_empty();
 }
 
 /// Include failed module names and write boundaries even when only stderr is captured.
@@ -396,13 +494,21 @@ fn failure_summary(report: &BatchReport) -> String {
         .cloned()
         .collect::<Vec<_>>()
         .join(", ");
+    let pending = report
+        .pending_prerequisites
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let modules = if modules.is_empty() { "none" } else { &modules };
+    let pending = if pending.is_empty() { "none" } else { &pending };
     if report.confirm {
         format!(
-            "Batch stopped; failed modules: {modules}. Successful modules remain committed. Inspect failures and not_attempted before rerunning"
+            "Batch stopped; failed modules: {modules}; pending prerequisites: {pending}. Successful modules remain committed. Inspect failures, pending_prerequisites and not_attempted before rerunning"
         )
     } else {
         format!(
-            "Preflight incomplete; failed modules: {modules}. No target rows were changed. Missing mappings require prerequisite imports with the same source configuration; preflight itself never creates mappings. Inspect failures; a missing mapping is not a passed validation"
+            "Preflight incomplete; failed modules: {modules}; pending prerequisites: {pending}. No target rows were changed. Missing mappings require prerequisite imports with the same source configuration; preflight itself never creates mappings. Inspect failures, pending_prerequisites and mapping_sources; a missing mapping is not a passed validation"
         )
     }
 }
@@ -413,6 +519,7 @@ pub async fn execute(args: AllArgs) -> Result<(), Error> {
         wordpress_migration::connect(args.location, None, None, None, None, None).await?;
     let mut report = discover(&source, args.confirm).await?;
     validate_target(&target, &report.plan).await?;
+    inspect_mapping_sources(&target, &mut report).await?;
     // Pin the advisory lock connection; do not return a held lock to the pool.
     let mut lock = target.acquire().await?.detach();
     let acquired: Option<i64> = sqlx::query_scalar("SELECT GET_LOCK('webshop_migrate_all',0)")
@@ -550,6 +657,11 @@ mod tests {
         BatchReport {
             confirm,
             source_system: "test".into(),
+            source_connection: None,
+            mapping_policy_version: 1,
+            mapping_registry_checksum: registry::checksum(),
+            field_engine_complete: false,
+            mapping_sources: vec![],
             source_tables: vec![],
             post_types: BTreeMap::new(),
             tables_without_importer: vec![],
@@ -567,6 +679,8 @@ mod tests {
             notes: vec![],
             results: vec![],
             failures: BTreeMap::new(),
+            pending_prerequisites: BTreeMap::new(),
+            validation: BTreeMap::new(),
             not_attempted: vec![],
             complete: false,
         }
@@ -629,6 +743,96 @@ mod tests {
         .await;
         assert!(report.complete);
         assert_eq!(report.results.len(), 3);
+    }
+
+    /// A media record failure remains visible while independent batch modules continue running.
+    #[tokio::test]
+    async fn media_partial_keeps_processing_independent_modules() {
+        let mut report = sample_report(true);
+        let mut calls = Vec::new();
+        run_steps(&mut report, |module, _| {
+            calls.push(module);
+            std::future::ready(Ok(MigrationReport {
+                module: module.as_str().into(),
+                media: if module == MigrationModule::Media {
+                    Some(crate::modules::migration::importer::media::MediaReport {
+                        deferred: 1,
+                        complete: false,
+                        ..Default::default()
+                    })
+                } else {
+                    None
+                },
+                ..Default::default()
+            }))
+        })
+        .await;
+        assert_eq!(calls.len(), 3);
+        assert!(report.failures.contains_key("media"));
+        assert!(!report.complete);
+        assert!(report.not_attempted.is_empty());
+    }
+
+    /// A partial terms module must not hide errors or prevent independent modules from running.
+    #[tokio::test]
+    async fn terms_partial_keeps_processing_independent_modules() {
+        let mut report = sample_report(true);
+        let mut calls = Vec::new();
+        run_steps(&mut report, |module, _| {
+            calls.push(module);
+            std::future::ready(Ok(MigrationReport {
+                module: module.as_str().into(),
+                terms: Some(crate::modules::migration::importer::taxonomy::TermsReport {
+                    deferred: 1,
+                    complete: false,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }))
+        })
+        .await;
+        assert_eq!(calls.len(), 3);
+        assert_eq!(report.failures.len(), 3);
+        assert!(!report.complete);
+        assert!(report.not_attempted.is_empty());
+    }
+
+    /// Missing mappings remain incomplete without being mislabeled as invalid source data.
+    #[tokio::test]
+    async fn pending_prerequisites_never_pass_preflight() {
+        let mut report = sample_report(false);
+        run_steps(&mut report, |module, _| {
+            std::future::ready(if module == MigrationModule::Cms {
+                Err(policy::blocked_dependency("users", 1))
+            } else {
+                Ok(MigrationReport {
+                    module: module.as_str().into(),
+                    ..Default::default()
+                })
+            })
+        })
+        .await;
+        assert!(report.failures.is_empty());
+        assert!(report.pending_prerequisites.contains_key("cms"));
+        assert_eq!(
+            report.validation["cms"],
+            ValidationState::PendingPrerequisite
+        );
+        assert!(!report.complete);
+        assert!(failure_summary(&report).contains("pending prerequisites: cms"));
+    }
+
+    /// Confirm stops at a blocked prerequisite rather than running dependent writes.
+    #[tokio::test]
+    async fn confirm_stops_at_pending_prerequisite() {
+        let mut report = sample_report(true);
+        run_steps(&mut report, |_, _| {
+            std::future::ready(Err(policy::blocked_dependency("users", 1)))
+        })
+        .await;
+        assert_eq!(report.not_attempted, ["media", "cms"]);
+        assert!(!report.complete);
+        assert_eq!(report.pending_prerequisites.len(), 1);
     }
 
     /// Keep missing prerequisites visible as failed checks without claiming a successful dry run.

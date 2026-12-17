@@ -27,6 +27,7 @@ use serde_json::Value;
 pub fn routes(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/api/admin/orders", get(list).post(create))
+        .route("/api/admin/orders/stats", get(stats))
         .route("/api/admin/orders/{id}", get(detail))
         .route("/api/admin/orders/{id}/transition", post(transition))
         .route("/api/admin/orders/{id}/notes", get(notes).post(add_note))
@@ -88,7 +89,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
 async fn my_orders(
     State(state): State<AppState>,
     Extension(actor): Extension<AuthenticatedUser>,
-    Query(page): Query<Pagination>,
+    Query(page): Query<OrderFilter>,
 ) -> Result<Json<Page>, AppError> {
     Ok(Json(service::list(&state.db, page, Some(actor.id)).await?))
 }
@@ -120,10 +121,18 @@ async fn cancel(
 async fn list(
     State(state): State<AppState>,
     Extension(actor): Extension<AuthenticatedUser>,
-    Query(page): Query<Pagination>,
+    Query(filter): Query<OrderFilter>,
 ) -> Result<Json<Page>, AppError> {
     permission(&state.db, &actor, "orders.view").await?;
-    Ok(Json(service::list(&state.db, page, None).await?))
+    Ok(Json(service::list(&state.db, filter, None).await?))
+}
+/// Return aggregate order counts and totals grouped by order status for administration dashboards.
+async fn stats(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AuthenticatedUser>,
+) -> Result<Json<Value>, AppError> {
+    permission(&state.db, &actor, "orders.view").await?;
+    Ok(Json(service::stats(&state.db).await?))
 }
 /// Read complete bounded administrative snapshot collections.
 async fn detail(

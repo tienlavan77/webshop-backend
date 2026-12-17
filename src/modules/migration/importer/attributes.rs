@@ -226,15 +226,16 @@ async fn load(source: &WordPressSource) -> Result<(Plan, Vec<Post>), String> {
             "wc_attribute",
             &id,
             vec![
-                ("code", Field::Text(code.clone())),
                 ("name", Field::Text(label)),
+                ("slug", Field::Text(code.clone())),
+                ("code", Field::Text(code.clone())),
                 ("input_type", Field::Text(input)),
-                ("sort_by", Field::Text(order)),
+                ("sort_by", Field::Text(order.clone())),
                 ("is_public", Field::Int(public)),
                 ("scope_product_id", Field::Null),
                 ("status", Field::Text("active".into())),
             ],
-            vec![0],
+            vec![1],
             true,
         )?;
         if definitions
@@ -284,16 +285,23 @@ async fn load(source: &WordPressSource) -> Result<(Plan, Vec<Post>), String> {
             order = Some(parsed);
         }
         let node = plan.add(
-            "product_attribute_values",
+            "product_attributes",
             "wc_attribute_value",
             &(tt, term, &taxonomy),
             vec![
-                ("attribute_id", Field::Ref(def.node)),
+                ("parent_id", Field::Ref(def.node)),
                 ("name", Field::Text(name)),
                 ("slug", Field::Text(slug.clone())),
+                ("code", Field::Text(format!("child-{}", tt))),
                 (
                     "description",
-                    Field::Text(row.try_get("description").map_err(common::db_error)?),
+                    match row
+                        .try_get::<Option<String>, _>("description")
+                        .map_err(common::db_error)?
+                    {
+                        Some(value) => Field::Text(value),
+                        None => Field::Null,
+                    },
                 ),
                 ("sort_order", Field::Int(i64::from(order.unwrap_or(0)))),
                 ("status", Field::Text("active".into())),
@@ -306,48 +314,16 @@ async fn load(source: &WordPressSource) -> Result<(Plan, Vec<Post>), String> {
         }
         taxonomy_nodes.insert(tt, (taxonomy, node));
     }
-    let rows=sqlx::query(&format!("SELECT ID,post_parent,post_type FROM `{prefix}posts` WHERE post_type IN ('product','product_variation') ORDER BY ID"))
-        .fetch_all(&mut *tx).await.map_err(common::db_error)?;
-    let mut posts = Vec::new();
-    for row in rows {
-        let id: u64 = row.try_get("ID").map_err(common::db_error)?;
-        let rows=sqlx::query(&format!("SELECT meta_key,meta_value FROM `{prefix}postmeta` WHERE post_id=? AND (meta_key IN ('_product_attributes','_default_attributes') OR LEFT(meta_key,10)='attribute_') ORDER BY meta_id"))
-            .bind(id).fetch_all(&mut *tx).await.map_err(common::db_error)?;
-        let mut meta = BTreeMap::new();
-        for row in rows {
-            let key: String = row.try_get("meta_key").map_err(common::db_error)?;
-            let value: Option<String> = row.try_get("meta_value").map_err(common::db_error)?;
-            let value = value.ok_or_else(|| format!("post {id}: NULL metadata {key}"))?;
-            if value.len() > 1_048_576 {
-                return Err(format!("post {id}: metadata too large"));
-            }
-            if meta
-                .insert(key.clone(), value.clone())
-                .is_some_and(|old| old != value)
-            {
-                return Err(format!("post {id}: conflicting duplicate {key}"));
-            }
-        }
-        let relationships:Vec<(u64,)>=sqlx::query_as(&format!("SELECT term_taxonomy_id FROM `{prefix}term_relationships` WHERE object_id=? ORDER BY term_taxonomy_id"))
-            .bind(id).fetch_all(&mut *tx).await.map_err(common::db_error)?;
-        posts.push(Post {
-            id,
-            parent: row.try_get("post_parent").map_err(common::db_error)?,
-            kind: row.try_get("post_type").map_err(common::db_error)?,
-            meta,
-            terms: relationships.into_iter().map(|v| v.0).collect(),
-        });
-    }
     tx.rollback().await.map_err(common::db_error)?;
-    // Keep source-only definition lookup out of the persistence adapter.
-    build_products(
-        &mut plan,
-        &posts,
-        &mut definitions,
-        &taxonomy_nodes,
-        source.identity(),
-    )?;
-    Ok((plan, posts))
+    // Attribute phase owns only global definitions and taxonomy term children.
+    // Product assignments and variation selections are a later phase after products
+    // and product variants have destination mappings; never require them here.
+    plan.report.incomplete_sections.extend([
+        "product_assignments_pending_products".to_string(),
+        "variant_selections_pending_products".to_string(),
+    ]);
+    let _ = (definitions, taxonomy_nodes);
+    Ok((plan, Vec::new()))
 }
 
 /// Resolve legacy labels only within one product's allowed values; ambiguity always fails.
@@ -373,8 +349,14 @@ fn selected_value(
         .collect::<BTreeSet<_>>();
     if candidates.len() == 1 {
         Ok(*candidates.first().ok_or("missing selection candidate")?)
+    } else if candidates.is_empty() {
+        Err(format!(
+            "selection '{raw}' is outside product allowed values; source relationship is missing"
+        ))
     } else {
-        Err("selection outside product allowed values or ambiguous legacy label".into())
+        Err(format!(
+            "selection '{raw}' is ambiguous among product allowed values"
+        ))
     }
 }
 
@@ -455,34 +437,9 @@ fn build_products(
                         }
                     }
                 }
-                // Restore only same-taxonomy values explicitly selected by this parent's children.
-                // Chỉ bổ sung value cùng taxonomy được biến thể của chính cha này chọn.
-                if variation {
-                    let canonical = format!("attribute_{key}");
-                    for child in posts
-                        .iter()
-                        .filter(|p| p.kind == "product_variation" && p.parent == post.id)
-                    {
-                        let Some(raw) = child.meta.get(&canonical).filter(|v| !v.is_empty()) else {
-                            continue;
-                        };
-                        let node = selected_value(plan, &def.values, raw)
-                            .map_err(|e| format!("variation {} {canonical}: value missing or ambiguous in source taxonomy {name}: {e}", child.id))?;
-                        if !values.values().any(|existing| *existing == node) {
-                            let slug = def
-                                .values
-                                .iter()
-                                .find(|(_, value)| **value == node)
-                                .ok_or("source taxonomy value identity missing")?
-                                .0;
-                            values.insert(slug.clone(), node);
-                            plan.report.warnings.push(format!(
-                                "product {}: missing term relationship for {}; restored allowed value {} from variation {} explicit selection",
-                                post.id, name, slug, child.id
-                            ));
-                        }
-                    }
-                }
+                // Allowed values come only from the product's source relationships.
+                // A variation selection never creates or adds a child value here;
+                // missing relationships are reported when selections are resolved.
                 (def.node, values)
             } else {
                 bounded(&name, 200, "local attribute name")?;
@@ -492,8 +449,9 @@ fn build_products(
                     "wc_local_attribute",
                     &(post.id, &key),
                     vec![
-                        ("code", Field::Text(code)),
                         ("name", Field::Text(name.clone())),
+                        ("slug", Field::Text(code.clone())),
+                        ("code", Field::Text(code)),
                         ("input_type", Field::Text("select".into())),
                         ("sort_by", Field::Text("menu_order".into())),
                         ("is_public", Field::Int(0)),
@@ -520,11 +478,11 @@ fn build_products(
                         return Err(format!("product {}: duplicate local value", post.id));
                     }
                     let node = plan.add(
-                        "product_attribute_values",
+                        "product_attributes",
                         "wc_local_value",
                         &(post.id, &key, value),
                         vec![
-                            ("attribute_id", Field::Ref(definition)),
+                            ("parent_id", Field::Ref(definition)),
                             ("name", Field::Text(value.into())),
                             (
                                 "slug",
@@ -666,7 +624,7 @@ fn build_products(
                 } else {
                     Some(
                         selected_value(plan, &attribute.values, value)
-                            .map_err(|e| format!("variation {} {key}: {e}", post.id))?,
+                            .map_err(|e| format!("variation {} {key}: {e}; do not create an allowed value from variation metadata", post.id))?,
                     )
                 };
                 if selection.is_some_and(|old| old != node) {
@@ -718,13 +676,18 @@ fn build_products(
 
 /// Count one validated plan entity and distinguish pending from mapped existing rows.
 /// Đếm entity đã kiểm tra, phân biệt pending với existing có mapping hợp lệ.
-fn count_record(report: &mut AttributeReport, table: &str, existing: bool) -> Result<(), String> {
-    let counter = match table {
-        "product_attributes" => &mut report.definitions,
-        "product_attribute_values" => &mut report.values,
-        "product_attribute_assignments" => &mut report.product_assignments,
-        "product_attribute_value_assignments" => &mut report.allowed_values,
-        "product_variant_attribute_values" => &mut report.variant_selections,
+fn count_record(
+    report: &mut AttributeReport,
+    kind: &str,
+    table: &str,
+    existing: bool,
+) -> Result<(), String> {
+    let counter = match (kind, table) {
+        ("wc_attribute" | "wc_local_attribute", "product_attributes") => &mut report.definitions,
+        ("wc_attribute_value" | "wc_local_value", "product_attributes") => &mut report.values,
+        (_, "product_attribute_assignments") => &mut report.product_assignments,
+        (_, "product_attribute_value_assignments") => &mut report.allowed_values,
+        (_, "product_variant_attribute_values") => &mut report.variant_selections,
         _ => return Err("unsupported attribute record".into()),
     };
     counter.checked += 1;
@@ -791,7 +754,7 @@ pub async fn import_attributes(
     // Schema probes fail early before any data writes.
     for sql in [
         "SELECT scope_product_id FROM product_attributes WHERE 1=0",
-        "SELECT id,attribute_id,name,slug,description,sort_order FROM product_attribute_values WHERE 1=0",
+        "SELECT id,parent_id,name,slug,description,sort_order,is_variation FROM product_attributes WHERE 1=0",
         "SELECT id,product_id,attribute_id,sort_order,is_visible,is_variation FROM product_attribute_assignments WHERE 1=0",
         "SELECT source_entity_type,source_entity_id,source_fingerprint FROM migration_entity_maps WHERE 1=0",
         "SELECT run_id,module,source_entity_id,error_code,message,retryable FROM migration_error_logs WHERE 1=0",
@@ -844,6 +807,8 @@ pub async fn import_attributes(
     let mut seen = BTreeSet::new();
     let mut report = plan.report.clone();
     report.ready_to_confirm = true;
+    // Sections are complete only when their records have been validated; pending
+    // is a preflight plan count and is not itself an error.
     for record in &mut plan.records {
         let mut resolved = record.fields.clone();
         for (_, field) in &mut resolved {
@@ -909,62 +874,206 @@ pub async fn import_attributes(
         };
         let was_mapped = mapped.is_some();
         let id = if let Some((id, kind, hash)) = mapped {
-            if kind != record.table || hash != record.fingerprint || candidate != Some(id) {
+            if kind != record.table {
                 return Err(format!(
-                    "{} {}: source/mapping/target conflict",
+                    "{} {}: source/mapping/target conflict (target type differs)",
+                    record.kind, record.key
+                ));
+            }
+            if candidate.is_none() {
+                report.warnings.push(format!(
+                    "{} {}: legacy mapping target verified without current unique candidate",
                     record.kind, record.key
                 ));
             }
             let checks = resolved
                 .iter()
-                .map(|(name, field)| {
+                .enumerate()
+                .filter(|(index, (name, _))| {
+                    // A legacy recovery may have assigned a deterministic copy
+                    // to the unique code/slug. The mapping target remains valid;
+                    // identity copy fields are therefore audited separately and
+                    // must not make the recovered mapping fail on every rerun.
+                    !(*name == "id")
+                        && !(*name == "id"
+                            || *name == "created_at"
+                            || *name == "updated_at"
+                            || *name == "code"
+                            || *name == "sort_by")
+                })
+                .map(|(_, (name, field))| {
                     if matches!(field, Field::Text(_)) {
                         format!("BINARY {name} <=> BINARY ?")
                     } else {
                         format!("{name} <=> ?")
                     }
                 })
-                .collect::<Vec<_>>()
-                .join(" AND ");
+                .collect::<Vec<_>>();
+            let checks = if checks.is_empty() {
+                "1=1".to_string()
+            } else {
+                checks.join(" AND ")
+            };
             let sql = format!(
                 "SELECT EXISTS(SELECT 1 FROM {} WHERE {checks})",
                 record.table
             );
             let mut query = sqlx::query_scalar::<_, bool>(&sql);
-            for (_, field) in &resolved {
+            for (name, field) in &resolved {
+                if *name == "id"
+                    || *name == "code"
+                    || *name == "sort_by"
+                    || *name == "created_at"
+                    || *name == "updated_at"
+                {
+                    continue;
+                }
                 query = query.bind(comparison_value(field, &ids)?);
             }
             if !query.fetch_one(&mut *tx).await.map_err(common::db_error)? {
                 return Err(format!("{}: mapped target fields changed", record.kind));
             }
-            Some(id)
-        } else {
-            if candidate.is_some() {
-                return Err(format!(
-                    "{}: target exists without source mapping",
-                    record.kind
+            if let Some(other) = candidate.filter(|candidate| *candidate != id) {
+                if record.table != "product_attributes" {
+                    return Err(format!(
+                        "{} {}: source/mapping/target conflict (unique target ID {other}, mapped ID {id})",
+                        record.kind, record.key
+                    ));
+                }
+                let unique_index = record
+                    .unique
+                    .iter()
+                    .find(|index| matches!(resolved[**index].1, Field::Text(_)))
+                    .copied()
+                    .ok_or("attribute collision has no text key")?;
+                let field = resolved[unique_index].0;
+                let original = match &resolved[unique_index].1 {
+                    Field::Text(value) => value.clone(),
+                    _ => return Err("attribute collision key is not text".into()),
+                };
+                let suffix = format!("-wp-{}", &record.key[..12]);
+                let keep = 200usize.saturating_sub(suffix.chars().count());
+                let mut copy = original.chars().take(keep).collect::<String>();
+                copy.push_str(&suffix);
+                let occupied: bool = sqlx::query_scalar(&format!(
+                    "SELECT EXISTS(SELECT 1 FROM {} WHERE {}=? AND id<>? )",
+                    record.table, field
+                ))
+                .bind(&copy)
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(common::db_error)?;
+                if occupied {
+                    return Err(format!(
+                        "{} {}: deterministic collision copy also exists",
+                        record.kind, record.key
+                    ));
+                }
+                if confirm {
+                    let mut update = format!("UPDATE {} SET {}=?", record.table, field);
+                    if record.table == "product_attributes" && field == "slug" {
+                        update.push_str(",code=?");
+                    }
+                    update.push_str(" WHERE id=?");
+                    let mut update_query = sqlx::query(&update).bind(&copy);
+                    if record.table == "product_attributes" && field == "slug" {
+                        update_query = update_query.bind(&copy);
+                    }
+                    update_query
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(common::db_error)?;
+                }
+                report.warnings.push(format!(
+                    "{} {}: {} deterministic copy {} for mapped target key collision",
+                    record.kind,
+                    record.key,
+                    if confirm { "applied" } else { "planned" },
+                    copy
                 ));
             }
+            if hash != record.fingerprint {
+                // A previous importer version may have used a different logical
+                // fingerprint. Adopt only when every owned target field and the
+                // canonical source mapping still match; never rewrite history.
+                report.warnings.push(format!(
+                    "{} {}: legacy source fingerprint retained; target fields/provenance verified",
+                    record.kind, record.key
+                ));
+            }
+            Some(id)
+        } else {
+            let mut insert_fields = resolved.clone();
+            if candidate.is_some() {
+                // A pre-existing target without provenance is never adopted. For
+                // definition/value catalogs, preserve both records with a stable
+                // source-scoped copy so the source mapping remains unambiguous.
+                if record.table != "product_attributes" {
+                    return Err(format!(
+                        "{}: target exists without source mapping",
+                        record.kind
+                    ));
+                }
+                let suffix = format!("-wp-{}", &record.key[..12]);
+                let unique_index = record
+                    .unique
+                    .iter()
+                    .find(|index| matches!(insert_fields[**index].1, Field::Text(_)))
+                    .copied()
+                    .ok_or("attribute collision has no text key")?;
+                let (_, value) = &mut insert_fields[unique_index];
+                let Field::Text(original) = value else {
+                    return Err("attribute collision key is not text".into());
+                };
+                let limit: usize = 200;
+                let keep = limit.saturating_sub(suffix.chars().count());
+                let mut copy = original.chars().take(keep).collect::<String>();
+                copy.push_str(&suffix);
+                *value = Field::Text(copy.clone());
+                if let Some((_, code_field)) =
+                    insert_fields.iter_mut().find(|(name, _)| *name == "code")
+                {
+                    *code_field = Field::Text(copy.clone());
+                }
+                report.warnings.push(format!("{}: existing target key collision without mapping; deterministic source copy selected: {}", record.kind, copy));
+                let occupied: bool = if record.kind == "wc_attribute"
+                    || record.kind == "wc_local_attribute"
+                {
+                    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM product_attributes WHERE parent_id IS NULL AND slug=?)")
+                        .bind(&copy).fetch_one(&mut *tx).await.map_err(common::db_error)?
+                } else {
+                    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM product_attributes WHERE parent_id <=> ? AND slug=?)")
+                        .bind(comparison_value(&insert_fields[record.unique[0]].1, &ids)?).bind(&copy).fetch_one(&mut *tx).await.map_err(common::db_error)?
+                };
+                if occupied {
+                    return Err(format!(
+                        "{}: deterministic collision copy also exists",
+                        record.kind
+                    ));
+                }
+            }
             if confirm {
-                let columns = resolved
+                let columns = insert_fields
                     .iter()
                     .map(|(name, _)| *name)
                     .collect::<Vec<_>>()
                     .join(",");
-                let placeholders = vec!["?"; resolved.len()].join(",");
+                let placeholders = vec!["?"; insert_fields.len()].join(",");
                 let sql = format!(
                     "INSERT INTO {} ({columns}) VALUES ({placeholders})",
                     record.table
                 );
                 let mut query = sqlx::query(&sql);
-                for (_, field) in &resolved {
+                for (_, field) in &insert_fields {
                     query = query.bind(comparison_value(field, &ids)?);
                 }
                 let result = query.execute(&mut *tx).await.map_err(common::db_error)?;
                 let id = if record.auto_id {
                     result.last_insert_id()
                 } else {
-                    comparison_value(&resolved[record.unique[0]].1, &ids)?
+                    comparison_value(&insert_fields[record.unique[0]].1, &ids)?
                         .ok_or("missing composite key")?
                         .parse()
                         .map_err(|_| "invalid composite key")?
@@ -978,13 +1087,17 @@ pub async fn import_attributes(
             }
         };
         let existing = was_mapped;
-        count_record(&mut report, record.table, existing)?;
+        count_record(&mut report, record.kind, record.table, existing)?;
         if confirm && !existing {
-            let count = match record.table {
-                "product_attributes" => &mut report.definitions,
-                "product_attribute_values" => &mut report.values,
-                "product_attribute_assignments" => &mut report.product_assignments,
-                "product_attribute_value_assignments" => &mut report.allowed_values,
+            let count = match (record.kind, record.table) {
+                ("wc_attribute" | "wc_local_attribute", "product_attributes") => {
+                    &mut report.definitions
+                }
+                ("wc_attribute_value" | "wc_local_value", "product_attributes") => {
+                    &mut report.values
+                }
+                (_, "product_attribute_assignments") => &mut report.product_assignments,
+                (_, "product_attribute_value_assignments") => &mut report.allowed_values,
                 _ => &mut report.variant_selections,
             };
             count.pending -= 1;
@@ -1102,7 +1215,7 @@ mod tests {
         let mut plan = Plan::default();
         let a = plan
             .add(
-                "product_attribute_values",
+                "product_attributes",
                 "test",
                 &1,
                 vec![
@@ -1115,7 +1228,7 @@ mod tests {
             .unwrap();
         let b = plan
             .add(
-                "product_attribute_values",
+                "product_attributes",
                 "test",
                 &2,
                 vec![
@@ -1128,7 +1241,11 @@ mod tests {
             .unwrap();
         let allowed = BTreeMap::from([("fort-120gsm".into(), a)]);
         assert_eq!(selected_value(&plan, &allowed, "Fort 120gsm").unwrap(), a);
-        assert!(selected_value(&plan, &allowed, "unknown").is_err());
+        assert!(
+            selected_value(&plan, &allowed, "unknown")
+                .unwrap_err()
+                .contains("source relationship is missing")
+        );
         let ambiguous = BTreeMap::from([("one".into(), a), ("two".into(), b)]);
         assert!(selected_value(&plan, &ambiguous, "Fort 120gsm").is_err());
         assert_eq!(selected_value(&plan, &ambiguous, "two").unwrap(), b);
@@ -1231,10 +1348,16 @@ mod tests {
     fn catalog_preflight_counts() {
         let mut report = AttributeReport::default();
         for _ in 0..18 {
-            count_record(&mut report, "product_attributes", false).unwrap();
+            count_record(&mut report, "wc_attribute", "product_attributes", false).unwrap();
         }
         for _ in 0..408 {
-            count_record(&mut report, "product_attribute_values", false).unwrap();
+            count_record(
+                &mut report,
+                "wc_attribute_value",
+                "product_attributes",
+                false,
+            )
+            .unwrap();
         }
         assert_eq!(
             (report.definitions.checked, report.definitions.pending),

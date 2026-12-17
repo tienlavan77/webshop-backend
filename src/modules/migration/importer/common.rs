@@ -1,7 +1,65 @@
 //! Mapping primitives and redacted errors shared by entity importers.
 //! Primitive mapping và lỗi đã che dữ liệu dùng chung giữa importer.
+use super::super::policy;
 use sha2::{Digest, Sha256};
 use sqlx::MySqlConnection;
+
+/// Verify that a mapped ID still belongs to an allowlisted target table.
+/// Table names are code constants; callers cannot interpolate arbitrary SQL identifiers.
+pub async fn verify_target(conn: &mut MySqlConnection, table: &str, id: u64) -> Result<(), String> {
+    if !matches!(
+        table,
+        "users"
+            | "roles"
+            | "user_profiles"
+            | "user_addresses"
+            | "media_files"
+            | "media_metadata"
+            | "terms"
+            | "posts"
+            | "contents"
+            | "products"
+            | "product_variants"
+            | "product_meta"
+            | "product_attributes"
+            | "product_attribute_assignments"
+            | "product_images"
+            | "orders"
+            | "order_items"
+            | "order_addresses"
+            | "order_adjustments"
+            | "order_coupons"
+            | "order_notes"
+            | "payments"
+            | "shipments"
+            | "refunds"
+            | "refund_items"
+            | "comments"
+            | "comment_metadata"
+            | "content_seo"
+            | "coupons"
+    ) {
+        return Err("mapping target table is not registered".into());
+    }
+    let key = if table == "user_profiles" {
+        "user_id"
+    } else {
+        "id"
+    };
+    let found: Option<u64> = sqlx::query_scalar(&format!(
+        "SELECT `{key}` FROM `{table}` WHERE `{key}`=? FOR UPDATE"
+    ))
+    .bind(id)
+    .fetch_optional(conn)
+    .await
+    .map_err(db_error)?;
+    if found != Some(id) || id == 0 {
+        return Err(format!(
+            "[dangling_target] mapped {table} target ID {id} is missing; mapping was preserved"
+        ));
+    }
+    Ok(())
+}
 
 /// Fingerprint a serialized record with unambiguous field boundaries.
 /// Tính fingerprint bản ghi có ranh giới trường rõ ràng.
@@ -35,9 +93,18 @@ pub async fn resolve(
     id: u64,
     target: &str,
 ) -> Result<u64, String> {
-    sqlx::query_scalar("SELECT target_entity_id FROM migration_entity_maps WHERE source_system=? AND source_entity_type=? AND source_entity_id=? AND target_entity_type=?")
-        .bind(source).bind(kind).bind(id.to_string()).bind(target).fetch_optional(conn).await.map_err(db_error)?
-        .ok_or_else(|| format!("missing {kind} mapping for source ID {id}"))
+    let found: Option<(u64, String)> = sqlx::query_as("SELECT target_entity_id,target_entity_type FROM migration_entity_maps WHERE source_system=? AND source_entity_type=? AND source_entity_id=?")
+        .bind(source).bind(kind).bind(id.to_string()).fetch_optional(&mut *conn).await.map_err(db_error)?;
+    match found {
+        Some((target_id, table)) if table == target => {
+            verify_target(conn, target, target_id).await?;
+            Ok(target_id)
+        }
+        Some(_) => Err(format!(
+            "[mapping_conflict] {kind} source ID {id}: target type differs from {target}"
+        )),
+        None => Err(policy::blocked_dependency(kind, id)),
+    }
 }
 
 /// Reconcile a previously imported fingerprint and mapping target type.
@@ -51,9 +118,12 @@ pub async fn existing(
     hash: &str,
 ) -> Result<Option<u64>, String> {
     let found: Option<(u64,String,String)> = sqlx::query_as("SELECT target_entity_id,target_entity_type,source_fingerprint FROM migration_entity_maps WHERE source_system=? AND source_entity_type=? AND source_entity_id=? FOR UPDATE")
-        .bind(source).bind(kind).bind(id.to_string()).fetch_optional(conn).await.map_err(db_error)?;
+        .bind(source).bind(kind).bind(id.to_string()).fetch_optional(&mut *conn).await.map_err(db_error)?;
     match found {
-        Some((id, ty, old)) if ty == target && old == hash => Ok(Some(id)),
+        Some((target_id, ty, old)) if ty == target && old == hash => {
+            verify_target(conn, target, target_id).await?;
+            Ok(Some(target_id))
+        }
         Some(_) => Err(format!(
             "source changed or mapping conflicts: {kind} source ID {id}"
         )),
@@ -74,6 +144,7 @@ pub async fn save(
     hash: &str,
     run: &str,
 ) -> Result<(), String> {
+    verify_target(conn, target, target_id).await?;
     sqlx::query("INSERT INTO migration_entity_maps (source_system,source_entity_type,source_entity_id,target_entity_type,target_entity_id,source_fingerprint,run_id) VALUES (?,?,?,?,?,?,?)")
         .bind(source).bind(kind).bind(id.to_string()).bind(target).bind(target_id).bind(hash).bind(run).execute(conn).await.map_err(db_error)?;
     Ok(())

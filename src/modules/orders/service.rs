@@ -13,8 +13,8 @@ use sha2::{Digest, Sha256};
 use sqlx::{MySqlConnection, MySqlPool, Row};
 use std::str::FromStr;
 
-/// Exact, nullable-safe order header projection.
-const ORDER: &str = "JSON_OBJECT('id',CAST(id AS CHAR),'order_number',order_number,'user_id',CAST(user_id AS CHAR),'customer_email',customer_email,'currency_code',currency_code,'order_status',order_status,'payment_status',payment_status,'subtotal_amount',CAST(subtotal_amount AS CHAR),'discount_amount',CAST(discount_amount AS CHAR),'shipping_amount',CAST(shipping_amount AS CHAR),'fee_amount',CAST(fee_amount AS CHAR),'tax_amount',CAST(tax_amount AS CHAR),'total_amount',CAST(total_amount AS CHAR),'refunded_amount',CAST(refunded_amount AS CHAR),'customer_note',customer_note,'placed_at',DATE_FORMAT(placed_at,'%Y-%m-%dT%H:%i:%s.%fZ'))";
+/// Exact, nullable-safe order header projection with customer identity and order date.
+const ORDER: &str = "JSON_OBJECT('id',CAST(orders.id AS CHAR),'order_number',orders.order_number,'user_id',CAST(orders.user_id AS CHAR),'customer_email',orders.customer_email,'first_name',COALESCE((SELECT NULLIF(oa.first_name,'') FROM order_addresses oa WHERE oa.order_id=orders.id AND oa.address_type='billing'),(SELECT up.first_name FROM user_profiles up WHERE up.user_id=orders.user_id)),'last_name',COALESCE((SELECT NULLIF(oa.last_name,'') FROM order_addresses oa WHERE oa.order_id=orders.id AND oa.address_type='billing'),(SELECT up.last_name FROM user_profiles up WHERE up.user_id=orders.user_id)),'currency_code',orders.currency_code,'order_status',orders.order_status,'payment_status',orders.payment_status,'subtotal_amount',CAST(orders.subtotal_amount AS CHAR),'discount_amount',CAST(orders.discount_amount AS CHAR),'shipping_amount',CAST(orders.shipping_amount AS CHAR),'fee_amount',CAST(orders.fee_amount AS CHAR),'tax_amount',CAST(orders.tax_amount AS CHAR),'total_amount',CAST(orders.total_amount AS CHAR),'refunded_amount',CAST(orders.refunded_amount AS CHAR),'customer_note',orders.customer_note,'order_date',DATE_FORMAT(orders.placed_at,'%Y-%m-%dT%H:%i:%s.%fZ'),'placed_at',DATE_FORMAT(orders.placed_at,'%Y-%m-%dT%H:%i:%s.%fZ'))";
 /// Readable child record groups use fixed projections, never arbitrary request table names.
 const CHILDREN: &[(&str, &str)] = &[
     (
@@ -50,6 +50,55 @@ const CHILDREN: &[(&str, &str)] = &[
         "SELECT JSON_OBJECT('id',CAST(id AS CHAR),'payment_id',CAST(payment_id AS CHAR),'amount',CAST(amount AS CHAR),'currency_code',currency_code,'reason',reason,'status',status,'transaction_id',transaction_id,'created_at',DATE_FORMAT(created_at,'%Y-%m-%dT%H:%i:%s.%fZ')) FROM refunds WHERE order_id=? ORDER BY id LIMIT ? OFFSET ?",
     ),
 ];
+
+/// Decode an order record and trim decimal padding only from known monetary and quantity fields.
+/// Keep exact strings and leave IDs, snapshots, names and arbitrary metadata untouched.
+fn decode_record(text: String) -> Result<Value, AppError> {
+    let mut value = decode(text)?;
+    // Legacy imports omitted unit_price; reconstruct from the immutable pre-discount snapshot.
+    if value.get("unit_price").is_some_and(Value::is_null) {
+        let subtotal = value.get("subtotal_amount").and_then(Value::as_str);
+        let quantity = value.get("quantity").and_then(Value::as_str);
+        if let (Some(subtotal), Some(quantity)) = (subtotal, quantity) {
+            let subtotal = Decimal::from_str(subtotal)
+                .map_err(|_| AppError::InternalServerError("Invalid order item subtotal".into()))?;
+            let quantity = Decimal::from_str(quantity)
+                .map_err(|_| AppError::InternalServerError("Invalid order item quantity".into()))?;
+            if quantity > Decimal::ZERO {
+                let price = subtotal.checked_div(quantity).ok_or_else(|| {
+                    AppError::InternalServerError("Order item unit price overflow".into())
+                })?;
+                value["unit_price"] = Value::String(
+                    price
+                        .round_dp_with_strategy(4, RoundingStrategy::MidpointAwayFromZero)
+                        .normalize()
+                        .to_string(),
+                );
+            }
+        }
+    }
+    for field in [
+        "quantity",
+        "unit_price",
+        "amount",
+        "subtotal_amount",
+        "discount_amount",
+        "discount_tax_amount",
+        "shipping_amount",
+        "fee_amount",
+        "tax_amount",
+        "total_amount",
+        "refunded_amount",
+        "line_total",
+    ] {
+        if let Some(Value::String(text)) = value.get_mut(field) {
+            if text.contains('.') {
+                *text = text.trim_end_matches('0').trim_end_matches('.').to_owned();
+            }
+        }
+    }
+    Ok(value)
+}
 
 /// Parse nonnegative DECIMAL(19,4); reject implicit rounding/exponents/signs and numeric JSON floats.
 pub fn money(text: &str) -> Result<Decimal, AppError> {
@@ -147,7 +196,7 @@ pub async fn read(pool: &MySqlPool, order: u64, owner: Option<u64>) -> Result<Va
     .bind(owner)
     .fetch_optional(pool)
     .await?;
-    let mut value = decode(text.ok_or(AppError::NotFound)?)?;
+    let mut value = decode_record(text.ok_or(AppError::NotFound)?)?;
     value["related_pagination"] = json!({});
     for (kind, _) in CHILDREN {
         let collection = child(
@@ -166,28 +215,61 @@ pub async fn read(pool: &MySqlPool, order: u64, owner: Option<u64>) -> Result<Va
     }
     Ok(value)
 }
-/// List order headers with exact decimal totals and nullable customer_email.
+/// List order headers with customer names, order date, exact totals, and an optional status filter.
 pub async fn list(
     pool: &MySqlPool,
-    page: Pagination,
+    filter: OrderFilter,
     owner: Option<u64>,
 ) -> Result<Page, AppError> {
-    let (page, size, offset) = page.bounds()?;
+    let (page, size, offset) = filter.bounds()?;
     let total: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM orders WHERE (? IS NULL OR user_id=?)")
+        sqlx::query_scalar("SELECT COUNT(*) FROM orders WHERE (? IS NULL OR user_id=?) AND (? IS NULL OR order_status=?)")
             .bind(owner)
             .bind(owner)
+            .bind(&filter.status)
+            .bind(&filter.status)
             .fetch_one(pool)
             .await?;
-    let rows:Vec<String>=sqlx::query_scalar(&format!("SELECT {ORDER} FROM orders WHERE (? IS NULL OR user_id=?) ORDER BY id DESC LIMIT ? OFFSET ?")).bind(owner).bind(owner).bind(size).bind(offset).fetch_all(pool).await?;
+    let rows:Vec<String>=sqlx::query_scalar(&format!("SELECT {ORDER} FROM orders WHERE (? IS NULL OR user_id=?) AND (? IS NULL OR order_status=?) ORDER BY id DESC LIMIT ? OFFSET ?")).bind(owner).bind(owner).bind(&filter.status).bind(&filter.status).bind(size).bind(offset).fetch_all(pool).await?;
     Ok(Page {
-        items: rows.into_iter().map(decode).collect::<Result<_, _>>()?,
+        items: rows
+            .into_iter()
+            .map(decode_record)
+            .collect::<Result<_, _>>()?,
         pagination: PageInfo {
             page,
             per_page: size,
             total: total as u64,
         },
     })
+}
+/// Aggregate all orders into stable status buckets with exact decimal totals.
+pub async fn stats(pool: &MySqlPool) -> Result<Value, AppError> {
+    let rows = sqlx::query(
+        "SELECT order_status, COUNT(*) AS order_count, CAST(COALESCE(SUM(total_amount),0) AS CHAR) AS total_amount FROM orders GROUP BY order_status ORDER BY order_status",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut buckets = serde_json::Map::new();
+    let mut total_orders = 0u64;
+    let mut total_amount = Decimal::ZERO;
+    for row in rows {
+        let status: String = row.try_get("order_status")?;
+        let count: i64 = row.try_get("order_count")?;
+        let amount_text: String = row.try_get("total_amount")?;
+        let amount = money(&amount_text)?;
+        total_orders += count.max(0) as u64;
+        total_amount += amount;
+        buckets.insert(
+            status,
+            json!({"count": count, "total_amount": amount.normalize().to_string()}),
+        );
+    }
+    Ok(json!({
+        "total_orders": total_orders,
+        "total_amount": total_amount.normalize().to_string(),
+        "by_status": buckets
+    }))
 }
 /// Read one fixed child collection and redact internal notes/transaction keys from customer access.
 pub async fn child(
@@ -243,7 +325,7 @@ pub async fn child(
         .await?;
     let mut items = rows
         .into_iter()
-        .map(decode)
+        .map(decode_record)
         .collect::<Result<Vec<_>, _>>()?;
     if owner.is_some() {
         for item in &mut items {
@@ -850,7 +932,10 @@ pub async fn refund_items(
         .await?;
     let rows:Vec<String>=sqlx::query_scalar("SELECT JSON_OBJECT('id',CAST(id AS CHAR),'order_item_id',CAST(order_item_id AS CHAR),'shipment_id',CAST(shipment_id AS CHAR),'adjustment_id',CAST(adjustment_id AS CHAR),'item_type',item_type,'item_name',item_name,'quantity',CAST(quantity AS CHAR),'amount',CAST(amount AS CHAR),'tax_amount',CAST(tax_amount AS CHAR)) FROM refund_items WHERE refund_id=? ORDER BY id LIMIT ? OFFSET ?").bind(refund).bind(size).bind(offset).fetch_all(pool).await?;
     Ok(Page {
-        items: rows.into_iter().map(decode).collect::<Result<_, _>>()?,
+        items: rows
+            .into_iter()
+            .map(decode_record)
+            .collect::<Result<_, _>>()?,
         pagination: PageInfo {
             page,
             per_page: size,
@@ -912,7 +997,7 @@ async fn attribute_snapshot(
     connection: &mut MySqlConnection,
     variant: u64,
 ) -> Result<Value, AppError> {
-    let rows:Vec<String>=sqlx::query_scalar("SELECT JSON_OBJECT('attribute_id',CAST(a.id AS CHAR),'attribute_code',a.code,'attribute_name',a.name,'selection_mode',s.selection_mode,'value_id',CAST(v.id AS CHAR),'value_name',v.name) FROM product_variant_attribute_values s JOIN product_attributes a ON a.id=s.attribute_id LEFT JOIN product_attribute_values v ON v.id=s.attribute_value_id WHERE s.product_variant_id=? ORDER BY a.id").bind(variant).fetch_all(connection).await?;
+    let rows:Vec<String>=sqlx::query_scalar("SELECT JSON_OBJECT('attribute_id',CAST(a.id AS CHAR),'attribute_code',a.slug,'attribute_name',a.name,'selection_mode',s.selection_mode,'value_id',CAST(v.id AS CHAR),'value_name',v.name) FROM product_variant_attribute_values s JOIN product_attributes a ON a.id=s.attribute_id LEFT JOIN product_attributes v ON v.id=s.attribute_value_id AND v.parent_id=s.attribute_id WHERE s.product_variant_id=? ORDER BY a.id").bind(variant).fetch_all(connection).await?;
     Ok(json!(
         rows.into_iter()
             .map(decode)
@@ -983,4 +1068,77 @@ pub async fn deliver(
     }
     tx.commit().await?;
     read(pool, order, None).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Legacy lines derive historical unit price before discount without using current product prices.
+    #[test]
+    fn legacy_unit_price_uses_subtotal_and_preserves_explicit_price() {
+        for (subtotal, quantity, expected) in [
+            ("300000.0000", "2.0000", "150000"),
+            ("10.0000", "3.0000", "3.3333"),
+            ("1.0000", "6.0000", "0.1667"),
+            ("0.0000", "2.0000", "0"),
+            ("12.5000", "0.5000", "25"),
+        ] {
+            let result = decode_record(
+                json!({
+                    "unit_price": null, "subtotal_amount": subtotal,
+                    "quantity": quantity, "line_total": "1.0000"
+                })
+                .to_string(),
+            )
+            .unwrap();
+            assert_eq!(result["unit_price"], expected);
+        }
+        let explicit = decode_record(
+            json!({
+                "unit_price": "0.0000", "subtotal_amount": "30.0000", "quantity": "2.0000"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(explicit["unit_price"], "0");
+        let invalid = decode_record(
+            json!({
+                "unit_price": null, "subtotal_amount": "30.0000", "quantity": "0.0000"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(invalid["unit_price"].is_null());
+    }
+
+    /// Decimal output stays exact while removing padding without modifying order snapshots or IDs.
+    #[test]
+    fn order_decimals_trim_padding_and_preserve_snapshots() {
+        let record = json!({
+            "id": "1500",
+            "product_name": "Model 1.0000",
+            "quantity": "2.0000",
+            "unit_price": "150000.0000",
+            "subtotal_amount": "300000.0000",
+            "discount_amount": "0.0000",
+            "tax_amount": "12.5000",
+            "line_total": "999999999999999.9999",
+            "amount": "0.0001",
+            "refunded_amount": null,
+            "selected_attributes": {"amount": "1.0000"}
+        });
+        let result = decode_record(record.to_string()).unwrap();
+        assert_eq!(result["quantity"], "2");
+        assert_eq!(result["unit_price"], "150000");
+        assert_eq!(result["subtotal_amount"], "300000");
+        assert_eq!(result["discount_amount"], "0");
+        assert_eq!(result["tax_amount"], "12.5");
+        assert_eq!(result["line_total"], "999999999999999.9999");
+        assert_eq!(result["amount"], "0.0001");
+        assert_eq!(result["id"], record["id"]);
+        assert_eq!(result["product_name"], record["product_name"]);
+        assert_eq!(result["selected_attributes"], record["selected_attributes"]);
+        assert!(result["refunded_amount"].is_null());
+    }
 }

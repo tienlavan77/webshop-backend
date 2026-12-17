@@ -1,0 +1,5 @@
+# Phase-one product contract; compiled importer owns transformers.
+version = 1
+table = "product_images"
+on_record_error = "report_and_continue"
+columns = ["id", "product_id", "product_variant_id", "media_file_id", "sort_order", "created_at"]

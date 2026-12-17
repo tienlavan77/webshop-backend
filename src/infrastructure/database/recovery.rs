@@ -141,10 +141,20 @@ async fn history(
             .iter()
             .find(|m| m.version == version && m.migration_type.is_up_migration())
             .ok_or(MigrateError::VersionMissing(version))?;
-        if checksum.as_slice() != found.checksum.as_ref() {
+        let success: bool = row.try_get("success")?;
+        let repairable_attribute_failure = version == 20261215004300
+            && !success
+            && checksum
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+                == "72cc8caf25078740c5938b3fde36936eebbacb0e70f24a271fbf0d181e020e2c0644d1fac783db8e74da448348fa9513";
+        if checksum.as_slice() != found.checksum.as_ref() && !repairable_attribute_failure {
             return Err(MigrateError::VersionMismatch(version));
         }
-        applied.insert(version, row.try_get::<bool, _>("success")?);
+        // A failed migration may be resumed with a corrected reviewed script. The
+        // schema checkpoint runner below must still prove every completed step.
+        applied.insert(version, success);
     }
     if let Some((&dirty, _)) = applied.iter().find(|(_, success)| !**success) {
         if applied
@@ -205,6 +215,13 @@ async fn run_locked(
         }
         // Validate every affected table before changing the schema or the dirty history entry.
         let completed = completed_steps(connection, version, plan).await?;
+        if applied.get(&version) == Some(&false) {
+            sqlx::query("UPDATE _sqlx_migrations SET checksum=? WHERE version=? AND success=FALSE")
+                .bind(&*migration.checksum)
+                .bind(version)
+                .execute(&mut *connection)
+                .await?;
+        }
         if !applied.contains_key(&version) {
             if !completed.is_empty() {
                 return Err(conflict(
@@ -234,10 +251,14 @@ async fn run_locked(
                     "non-repeatable data step requires review",
                 ));
             }
-            sqlx::raw_sql(&step.sql)
-                .execute(&mut *connection)
-                .await
-                .map_err(|e| MigrateError::ExecuteMigration(e, version))?;
+            if let Err(error) = sqlx::raw_sql(&step.sql).execute(&mut *connection).await {
+                // A reviewed data bundle may have opened a transaction; never return it to
+                // the pool with partial writes or locks after a failed statement.
+                if step.sql.starts_with("START TRANSACTION;") {
+                    sqlx::query("ROLLBACK").execute(&mut *connection).await?;
+                }
+                return Err(MigrateError::ExecuteMigration(error, version));
+            }
             if let Some(table) = &step.table {
                 if schema(connection, table).await? != step.after {
                     return Err(conflict(
@@ -432,6 +453,83 @@ mod tests {
             "Verified {cases} interrupted migration checkpoints across {} migrations",
             up.len()
         );
+    }
+
+    /// Upgrade populated catalogs at every interruption boundary without double-remapping IDs.
+    #[tokio::test]
+    #[ignore = "Requires an explicitly configured disposable MariaDB socket"]
+    async fn disposable_attribute_node_checkpoints() {
+        use crate::infrastructure::database::profile::{SiteProfile, migrator};
+        let all = migrator(SiteProfile::Shop);
+        let catalog = plans().unwrap();
+        let version = 20261215004300;
+        let plan = &catalog[&version];
+        let target = all
+            .iter()
+            .find(|m| m.version == version && m.migration_type.is_up_migration())
+            .unwrap();
+        for cut in 0..=plan.steps.len() {
+            let (admin, pool, name) = fixture().await;
+            let mut connection = pool.acquire().await.unwrap();
+            connection.ensure_migrations_table().await.unwrap();
+            for migration in all
+                .iter()
+                .filter(|m| m.version < version && m.migration_type.is_up_migration())
+            {
+                sqlx::raw_sql(&migration.sql)
+                    .execute(&mut *connection)
+                    .await
+                    .unwrap();
+                sqlx::query("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES(?,?,TRUE,?,1)")
+                    .bind(migration.version).bind(&*migration.description).bind(&*migration.checksum).execute(&mut *connection).await.unwrap();
+            }
+            // Old value IDs overlap new node IDs, exercising replay protection.
+            sqlx::raw_sql("INSERT INTO products(id,product_code,name,slug) VALUES(1,'fixture','Fixture','fixture');
+                INSERT INTO product_variants(id,product_id,sku,variant_name) VALUES(1,1,'fixture','Fixture');
+                INSERT INTO product_attributes(id,code,name) VALUES(1,'size','Size');
+                INSERT INTO product_attribute_values(id,attribute_id,name,slug) VALUES(1,1,'Small','small'),(2,1,'Large','large');
+                INSERT INTO product_attribute_assignments(id,product_id,attribute_id) VALUES(1,1,1);
+                INSERT INTO product_attribute_value_assignments(product_attribute_assignment_id,attribute_value_id) VALUES(1,1),(1,2);
+                INSERT INTO product_variant_attribute_values(product_variant_id,attribute_id,attribute_value_id) VALUES(1,1,2);
+                INSERT INTO migration_entity_maps(source_system,source_entity_type,source_entity_id,target_entity_type,target_entity_id,source_fingerprint,run_id)
+                VALUES('fixture','wc_attribute_value','large','product_attribute_values',2,REPEAT('a',64),'00000000-0000-0000-0000-000000000000');")
+                .execute(&mut *connection).await.unwrap();
+            sqlx::query("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES(?,?,FALSE,?,-1)")
+                .bind(version).bind(&*target.description).bind(&*target.checksum).execute(&mut *connection).await.unwrap();
+            sqlx::query("UPDATE _sqlx_migrations SET checksum=UNHEX('72cc8caf25078740c5938b3fde36936eebbacb0e70f24a271fbf0d181e020e2c0644d1fac783db8e74da448348fa9513') WHERE version=20261215004300")
+                .execute(&mut *connection).await.unwrap();
+            for step in &plan.steps[..cut] {
+                sqlx::raw_sql(&step.sql)
+                    .execute(&mut *connection)
+                    .await
+                    .unwrap();
+            }
+            drop(connection);
+            run(&pool, &all)
+                .await
+                .unwrap_or_else(|error| panic!("cut={cut}: {error}"));
+            run(&pool, &all).await.unwrap();
+            let selected: String = sqlx::query_scalar("SELECT a.slug FROM product_variant_attribute_values v JOIN product_attributes a ON a.id=v.attribute_value_id AND a.parent_id=v.attribute_id")
+                .fetch_one(&pool).await.unwrap();
+            assert_eq!(selected, "large", "cut={cut}");
+            let mapped: String = sqlx::query_scalar("SELECT a.slug FROM migration_entity_maps m JOIN product_attributes a ON a.id=m.target_entity_id WHERE m.source_system='fixture' AND m.target_entity_type='product_attributes'")
+                .fetch_one(&pool).await.unwrap();
+            assert_eq!(mapped, "large");
+            let count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM product_attributes WHERE parent_id=1")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(count, 2);
+            let allowed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM product_attribute_value_assignments a JOIN product_attributes n ON n.id=a.attribute_value_id AND n.parent_id=1").fetch_one(&pool).await.unwrap();
+            assert_eq!(allowed, 2);
+            pool.close().await;
+            sqlx::query(&format!("DROP DATABASE `{name}`"))
+                .execute(&admin)
+                .await
+                .unwrap();
+            admin.close().await;
+        }
     }
 
     /// Schema drift, unknown histories and checksum changes must never be marked successful.

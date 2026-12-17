@@ -1,0 +1,67 @@
+# Release-bound CMS field mapping; only compiled transformers are accepted.
+version = 1
+table = "term_assignments"
+on_record_error = "report_and_continue"
+
+[[fields]]
+target = "id"
+source = "generated"
+transform = "auto_id"
+nullable = false
+default = "generated"
+
+[[fields]]
+target = "term_id"
+source = "term_relationships.term_taxonomy_id"
+transform = "term_reference"
+nullable = false
+default = "required"
+
+[[fields]]
+target = "entity_type"
+source = "generated"
+transform = "post"
+nullable = false
+default = "post"
+
+[[fields]]
+target = "entity_id"
+source = "term_relationships.object_id"
+transform = "post_reference"
+nullable = false
+default = "required"
+
+[[fields]]
+target = "sort_order"
+source = "term_relationships.term_order"
+transform = "sort_order"
+nullable = false
+default = "0"
+
+[[fields]]
+target = "source_system"
+source = "runtime.source_identity"
+transform = "identity"
+nullable = true
+default = "required"
+
+[[fields]]
+target = "source_object_id"
+source = "term_relationships.object_id"
+transform = "source_id"
+nullable = true
+default = "required"
+
+[[fields]]
+target = "source_taxonomy_id"
+source = "term_relationships.term_taxonomy_id"
+transform = "source_id"
+nullable = true
+default = "required"
+
+[[fields]]
+target = "created_at"
+source = "generated"
+transform = "timestamp"
+nullable = false
+default = "database_default"

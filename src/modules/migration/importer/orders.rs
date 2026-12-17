@@ -166,16 +166,15 @@ async fn user_link(
     if id == 0 || order.missing_users.contains(&id) {
         return Ok(None);
     }
-    let target=common::resolve(conn,source.identity(),"users",id,"users").await
-        .map_err(|_|format!("source user {id} exists but has no users mapping for this source; run users preflight with the same WP_HOST/WP_DATABASE/prefix"))?;
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=?)")
-        .bind(target)
-        .fetch_one(&mut *conn)
+    let target = common::resolve(conn, source.identity(), "users", id, "users")
         .await
-        .map_err(common::db_error)?;
-    if !exists {
-        return Err(format!("mapped user {id}: target user missing"));
-    }
+        .map_err(|error| {
+            if error.starts_with("[blocked_dependency]") {
+                format!("{error}; source user {id} exists but has no users mapping for this source; import users with the same source configuration before orders")
+            } else {
+                error
+            }
+        })?;
     Ok(Some(target))
 }
 
@@ -212,15 +211,7 @@ async fn product_link(
     }
     let mapped:Option<u64>=sqlx::query_scalar("SELECT target_entity_id FROM migration_entity_maps WHERE source_system=? AND source_entity_type=? AND source_entity_id=? AND target_entity_type=?").bind(source.identity()).bind(kind).bind(id.to_string()).bind(target).fetch_optional(&mut *conn).await.map_err(common::db_error)?;
     if let Some(id) = mapped {
-        let exists: bool =
-            sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM {target} WHERE id=?)"))
-                .bind(id)
-                .fetch_one(&mut *conn)
-                .await
-                .map_err(common::db_error)?;
-        if !exists {
-            return Err(format!("mapped {kind} source ID {id}: target missing"));
-        }
+        common::verify_target(conn, target, id).await?;
         return Ok(Some(id));
     }
     let exists: bool = sqlx::query_scalar(&format!(
@@ -232,7 +223,7 @@ async fn product_link(
     .await
     .map_err(common::db_error)?;
     if exists {
-        Err(format!("missing {kind} mapping for source ID {id}"))
+        Err(super::super::policy::blocked_dependency(kind, id))
     } else {
         Ok(None)
     }
@@ -294,52 +285,62 @@ pub async fn import_orders(
         checked: orders.len() as u64,
         ..Default::default()
     };
-    let mut tx = target.begin().await.map_err(common::db_error)?;
-    target_hash(&mut tx, 0).await?; // Validate all aggregate tables, including in preflight.
-    // One transaction for the complete bounded source set, including maps and target manifests.
     let mut warnings = Vec::new();
     let mut failures = Vec::new();
-    for order in &orders {
-        for entry in std::iter::once(order).chain(order.refunds.iter()) {
-            for id in &entry.missing_users {
-                let message = format!(
-                    "source_system={}; order/refund {}: source user {id} absent; nullable user references preserved as NULL",
-                    source.identity(),
-                    entry.id
-                );
-                if confirm {
+    if confirm {
+        for order in &orders {
+            let mut tx = target.begin().await.map_err(common::db_error)?;
+            let mut order_warnings = Vec::new();
+            for entry in std::iter::once(order).chain(order.refunds.iter()) {
+                for id in &entry.missing_users {
+                    let message = format!(
+                        "source_system={}; order/refund {}: source user {id} absent; nullable user references preserved as NULL",
+                        source.identity(),
+                        entry.id
+                    );
                     audit_warning(&mut tx, source, order.id, &message, &report.run_id).await?;
+                    order_warnings.push(message);
                 }
-                warnings.push(message);
+            }
+            match process(&mut tx, source, order, true, &report.run_id).await {
+                Ok(true) => {
+                    tx.commit().await.map_err(common::db_error)?;
+                    report.existing += 1;
+                }
+                Ok(false) => {
+                    tx.commit().await.map_err(common::db_error)?;
+                    report.inserted += 1;
+                }
+                Err(error) => {
+                    tx.rollback().await.map_err(common::db_error)?;
+                    failures.push(format!("order source ID {}: {error}", order.id));
+                }
+            }
+            warnings.extend(order_warnings);
+        }
+    } else {
+        let mut tx = target.begin().await.map_err(common::db_error)?;
+        target_hash(&mut tx, 0).await?;
+        for order in &orders {
+            for entry in std::iter::once(order).chain(order.refunds.iter()) {
+                for id in &entry.missing_users {
+                    warnings.push(format!(
+                        "source_system={}; order/refund {}: source user {id} absent; nullable user references preserved as NULL",
+                        source.identity(), entry.id
+                    ));
+                }
+            }
+            match process(&mut tx, source, order, false, &report.run_id).await {
+                Ok(true) => report.existing += 1,
+                Ok(false) => {}
+                Err(error) => failures.push(format!("order source ID {}: {error}", order.id)),
             }
         }
-        match process(&mut tx, source, order, confirm, &report.run_id).await {
-            Ok(true) => report.existing += 1,
-            Ok(false) if confirm => report.inserted += 1,
-            Ok(false) => {}
-            Err(error) => {
-                let error = format!("order source ID {}: {error}", order.id);
-                if confirm {
-                    return Err(error);
-                }
-                failures.push(error);
-            }
-        }
-    }
-    if !failures.is_empty() {
-        return Err(format!(
-            "{} order(s) failed validation after scanning all {} orders:\n{}",
-            failures.len(),
-            orders.len(),
-            failures.join("\n")
-        ));
+        tx.rollback().await.map_err(common::db_error)?;
     }
     report.order_warnings = Some(warnings);
-    if confirm {
-        tx.commit().await.map_err(common::db_error)?
-    } else {
-        tx.rollback().await.map_err(common::db_error)?
-    }
+    report.errors = failures.len() as u64;
+    report.order_failures = Some(failures);
     Ok(report)
 }
 
@@ -380,17 +381,30 @@ async fn process(
             let vid = source_id(&item.meta, "_variation_id")?;
             let product = product_link(conn, source, "products", pid, "products").await?;
             let variant = if vid > 0 {
-                product_link(conn, source, "product_variations", vid, "product_variants").await?
+                let variant =
+                    product_link(conn, source, "product_variations", vid, "product_variants")
+                        .await?;
+                if variant.is_none() {
+                    return Err(format!(
+                        "order item {}: source variation {vid} has no target mapping",
+                        item.id
+                    ));
+                }
+                variant
             } else if let Some(product) = product {
-                Some(
-                    sqlx::query_scalar(
-                        "SELECT id FROM product_variants WHERE product_id=? AND is_default=TRUE",
-                    )
-                    .bind(product)
-                    .fetch_one(&mut *conn)
-                    .await
-                    .map_err(common::db_error)?,
+                let default_variant: Option<u64> = sqlx::query_scalar(
+                    "SELECT id FROM product_variants WHERE product_id=? AND is_default=TRUE",
                 )
+                .bind(product)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(common::db_error)?;
+                Some(default_variant.ok_or_else(|| {
+                    format!(
+                        "order item {}: mapped product target ID {product} has no default variant; rerun products before orders",
+                        item.id
+                    )
+                })?)
             } else {
                 None
             };
@@ -558,7 +572,8 @@ fn validate_refund(refund: &Order, parent: &Order) -> Result<(), String> {
     Ok(())
 }
 
-/// Persist source order lines and typed identity maps.
+/// Persist source order lines and typed identity maps, deriving unit price from subtotal/quantity.
+/// Historical unit prices are rounded to four places; source totals remain unchanged.
 /// Ghi các dòng đơn nguồn và mapping có kiểu.
 async fn write_item(
     conn: &mut MySqlConnection,
@@ -580,8 +595,8 @@ async fn write_item(
                 .iter()
                 .filter(|(key, _)| !key.starts_with('_'))
                 .collect::<BTreeMap<_, _>>();
-            let id=sqlx::query("INSERT INTO order_items (order_id,product_id,product_variant_id,product_name,sku,selected_attributes,quantity,subtotal_amount,discount_amount,tax_amount,subtotal_tax_amount,line_total,extra_data) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
-                .bind(order).bind(product).bind(variant).bind(&item.name).bind(get(&item.meta,"_sku")).bind(serde_json::to_string(&attributes).map_err(|_|"attribute serialization failed")?).bind(money(&item.meta,"_qty")?.text()).bind(sub.text()).bind(sub.sub(total)?.text()).bind(optional_money(&item.meta,"_line_tax")?.text()).bind(optional_money(&item.meta,"_line_subtotal_tax")?.text()).bind(total.text()).bind(metadata).execute(&mut *conn).await.map_err(common::db_error)?.last_insert_id();
+            let id=sqlx::query("INSERT INTO order_items (order_id,product_id,product_variant_id,product_name,sku,selected_attributes,quantity,unit_price,subtotal_amount,discount_amount,tax_amount,subtotal_tax_amount,line_total,extra_data) VALUES (?,?,?,?,?,?,?,CAST(ROUND(CAST(? AS DECIMAL(19,4))/NULLIF(CAST(? AS DECIMAL(19,4)),0),4) AS DECIMAL(19,4)),?,?,?,?,?,?)")
+                .bind(order).bind(product).bind(variant).bind(&item.name).bind(get(&item.meta,"_sku")).bind(serde_json::to_string(&attributes).map_err(|_|"attribute serialization failed")?).bind(money(&item.meta,"_qty")?.text()).bind(sub.text()).bind(money(&item.meta,"_qty")?.text()).bind(sub.text()).bind(sub.sub(total)?.text()).bind(optional_money(&item.meta,"_line_tax")?.text()).bind(optional_money(&item.meta,"_line_subtotal_tax")?.text()).bind(total.text()).bind(metadata).execute(&mut *conn).await.map_err(common::db_error)?.last_insert_id();
             ("order_items", id)
         }
         "shipping" => {

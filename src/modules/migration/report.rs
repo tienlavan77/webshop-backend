@@ -15,6 +15,14 @@ pub struct MigrationReport {
     pub skipped: u64,
     pub errors: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub media: Option<super::importer::media::MediaReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terms: Option<super::importer::taxonomy::TermsReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cms: Option<super::importer::cms::CmsReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_warnings: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub products_pending: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub product_warnings: Option<Vec<String>>,
@@ -31,9 +39,15 @@ pub struct MigrationReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub product_dependencies_pending: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub product: Option<super::importer::product_phase::ProductReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_relations: Option<super::importer::product_relations::ProductRelationReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub seo: Option<super::importer::seo::SeoReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order_warnings: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order_failures: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attributes: Option<super::importer::attributes::AttributeReport>,
     #[serde(skip_serializing_if = "Option::is_none")]

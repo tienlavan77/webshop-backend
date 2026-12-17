@@ -47,7 +47,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/api/media/{id}/file", get(public_file))
 }
 
-/// Require an active image referenced by a published/public entity, not merely an uploaded draft asset.
+/// Require active media referenced by public content or an explicitly configured site logo/favicon.
 async fn public_reference(pool: &MySqlPool, id: u64) -> Result<(), AppError> {
     let active: Option<u64> = sqlx::query_scalar(
         "SELECT id FROM media_files WHERE id=? AND deleted_at IS NULL AND status='active'",
@@ -57,6 +57,11 @@ async fn public_reference(pool: &MySqlPool, id: u64) -> Result<(), AppError> {
     .await?;
     if active.is_none() {
         return Err(AppError::NotFound);
+    }
+    let branding: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM settings WHERE `key` IN ('site.logo_media_id','site.favicon_media_id') AND CAST(JSON_UNQUOTE(data) AS UNSIGNED)=?")
+        .bind(id).fetch_one(pool).await?;
+    if branding > 0 {
+        return Ok(());
     }
     let posts:i64=sqlx::query_scalar("SELECT COUNT(*) FROM posts WHERE featured_image_id=? AND deleted_at IS NULL AND status='published' AND visibility='public' AND published_at<=UTC_TIMESTAMP(3)").bind(id).fetch_one(pool).await?;
     if posts > 0 {
@@ -138,6 +143,18 @@ async fn public_file(
 }
 /// Resolve the site's configured uploads directory without deriving storage from request data.
 fn uploads() -> Result<PathBuf, AppError> {
+    let base = if let Some(config) = std::env::var_os("WEBSHOP_ENV_FILE") {
+        std::path::PathBuf::from(config)
+            .parent()
+            .ok_or_else(|| AppError::InternalServerError("Missing env directory".into()))?
+            .to_path_buf()
+    } else {
+        let cwd = std::env::current_dir()?;
+        cwd.ancestors()
+            .find(|parent| parent.join(".env").is_file())
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or(cwd)
+    };
     let value = if let Some(config) = std::env::var_os("WEBSHOP_ENV_FILE") {
         let mut directory = None;
         for item in dotenvy::from_path_iter(config)
@@ -161,11 +178,11 @@ fn uploads() -> Result<PathBuf, AppError> {
         PathBuf::from(value.ok_or_else(|| {
             AppError::InternalServerError("UPLOADS_DIR is not configured".into())
         })?);
-    if !path.is_absolute() {
-        return Err(AppError::InternalServerError(
-            "UPLOADS_DIR must be absolute".into(),
-        ));
-    }
+    let path = if path.is_absolute() {
+        path
+    } else {
+        base.join(path)
+    };
     let metadata = std::fs::symlink_metadata(&path)?;
     if !metadata.is_dir() {
         return Err(AppError::InternalServerError(
@@ -376,6 +393,14 @@ async fn delete(
         .await?;
     if found.is_none() {
         return Err(AppError::NotFound);
+    }
+    // Current locking read sees settings committed while this deletion waited for the media lock.
+    let references: Vec<u64> = sqlx::query_scalar("SELECT id FROM settings WHERE `key` IN ('site.logo_media_id','site.favicon_media_id') AND CAST(JSON_UNQUOTE(data) AS UNSIGNED)=? FOR UPDATE")
+        .bind(id).fetch_all(&mut *tx).await?;
+    if !references.is_empty() {
+        return Err(AppError::Conflict(
+            "Remove logo/favicon settings references before deleting this media".into(),
+        ));
     }
     sqlx::query("UPDATE media_files SET deleted_at=UTC_TIMESTAMP(3),status='deleted' WHERE id=?")
         .bind(id)

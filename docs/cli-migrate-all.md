@@ -48,3 +48,13 @@ Build tại máy phát triển:
 cargo build --locked --bin webshop
 ./target/debug/webshop migrate all --help
 ```
+
+## Registry và phân loại lỗi mapping
+
+CLI mới nhúng registry trong `mapping-wp/manifest.toml` và chính sách trong `mapping-wp/policies.toml`. Xem bằng `webshop migrate mapping`; kiểm tra inventory tên cột đích bằng `webshop migrate mapping --site print --check`. Đây chưa phải engine source-to-column hoàn chỉnh; report ghi `field_engine_complete=false`.
+
+Kết quả batch có `validation`, `pending_prerequisites` và `failures` riêng. Thiếu mapping tiên quyết là pending, vẫn `complete=false`; không được coi là preflight passed. Mapping sai loại hoặc target đã bị xóa là invalid. Confirm dừng ở cả hai loại, giữ module trước đã commit.
+
+`source_connection` và `mapping_sources` giúp xác định sai nguồn. Identity vẫn phụ thuộc host/port/database/prefix. Đổi database sang `in_test` được coi là nguồn khác; CLI không tự nhận tài khoản bằng username/email hoặc đổi provenance mapping cũ. Nếu không có mapping cho nguồn đang chọn nhưng có identity khác, report báo `source_identity_changed`.
+
+Chi tiết phạm vi đã triển khai và còn thiếu: [mapping-wp/implementation.md](mapping-wp/implementation.md).

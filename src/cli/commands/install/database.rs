@@ -259,27 +259,29 @@ pub async fn create_admin(pool: &MySqlPool, site: &Site, password: &str) -> Resu
         .bind(role)
         .execute(&mut *tx)
         .await?;
+    let mut defaults = serde_json::Map::new();
+    for def in crate::modules::settings::registry::definitions() {
+        if let Some(value) = def.default {
+            defaults.insert(def.key.into(), value);
+        }
+    }
+    defaults.insert("site.name".into(), serde_json::json!(site.name));
+    defaults.insert("site.url".into(), serde_json::json!(site.url));
+    let defaults = crate::modules::settings::service::prepare(defaults)
+        .map_err(|error| invalid(format!("Invalid initial site settings: {error:?}")))?;
+    for (key, value) in defaults {
+        crate::modules::settings::repository::put(&mut tx, &key, &value, false).await?;
+    }
+    // Installation ownership remains private and outside the editable shop catalog.
     for (key, value) in [
-        ("site.name", serde_json::json!(site.name)),
-        ("site.url", serde_json::json!(site.url)),
         ("site.type", serde_json::json!(site.profile.as_str())),
-        ("site.locale", serde_json::json!("vi")),
-        ("site.timezone", serde_json::json!("Asia/Ho_Chi_Minh")),
-        ("shop.country", serde_json::json!("VN")),
-        ("shop.currency", serde_json::json!("VND")),
-        ("shop.weight_unit", serde_json::json!("kg")),
-        ("shop.dimension_unit", serde_json::json!("cm")),
         ("installation.id", serde_json::json!(site.install_id)),
         (
             "installation.completed_at",
             serde_json::json!(chrono::Utc::now().to_rfc3339()),
         ),
     ] {
-        sqlx::query("INSERT INTO settings(`key`,data) VALUES(?,?)")
-            .bind(key)
-            .bind(sqlx::types::Json(value))
-            .execute(&mut *tx)
-            .await?;
+        crate::modules::settings::repository::put(&mut tx, key, &value, false).await?;
     }
     tx.commit().await?;
     Ok(())

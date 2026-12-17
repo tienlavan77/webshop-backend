@@ -1,0 +1,109 @@
+# Release-bound CMS field mapping; only compiled transformers are accepted.
+version = 1
+table = "posts"
+on_record_error = "report_and_continue"
+
+[[fields]]
+target = "id"
+source = "generated"
+transform = "auto_id"
+nullable = false
+default = "generated"
+
+[[fields]]
+target = "content_type"
+source = "posts.post_type"
+transform = "content_type"
+nullable = false
+default = "allowlist"
+
+[[fields]]
+target = "author_id"
+source = "posts.post_author"
+transform = "user_reference"
+nullable = true
+default = "null"
+
+[[fields]]
+target = "parent_id"
+source = "posts.post_parent"
+transform = "post_reference"
+nullable = true
+default = "null"
+
+[[fields]]
+target = "title"
+source = "posts.post_title"
+transform = "title"
+nullable = false
+default = "WordPress <post_type> <ID>"
+
+[[fields]]
+target = "slug"
+source = "posts.post_name"
+transform = "slug"
+nullable = false
+default = "wp-<post_type>-<ID>"
+
+[[fields]]
+target = "featured_image_id"
+source = "postmeta._thumbnail_id"
+transform = "media_reference"
+nullable = true
+default = "null"
+
+[[fields]]
+target = "status"
+source = "posts.post_status"
+transform = "status"
+nullable = false
+default = "draft"
+
+[[fields]]
+target = "visibility"
+source = "posts.post_password"
+transform = "visibility"
+nullable = false
+default = "private"
+
+[[fields]]
+target = "published_at"
+source = "posts.post_date_gmt"
+transform = "published_at"
+nullable = true
+default = "null"
+
+[[fields]]
+target = "created_at"
+source = "posts.post_date_gmt"
+transform = "created_at"
+nullable = false
+default = "2000-01-01 00:00:00"
+
+[[fields]]
+target = "updated_at"
+source = "posts.post_modified_gmt"
+transform = "updated_at"
+nullable = false
+default = "created_at"
+
+[[fields]]
+target = "deleted_at"
+source = "posts.post_status"
+transform = "deleted_at"
+nullable = true
+default = "null"
+
+[[fields]]
+target = "source_system"
+source = "runtime.source_identity"
+transform = "identity"
+nullable = true
+default = "required"
+
+[[fields]]
+target = "source_id"
+source = "posts.ID"
+transform = "source_id"
+nullable = true
+default = "required"

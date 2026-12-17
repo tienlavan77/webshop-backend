@@ -153,8 +153,7 @@ Bảng: terms, term_assignments.
 | Product images | GET/PUT `/api/admin/products/{id}/images`; validate media, variant scope và sort order |
 | Variants | GET/POST `/api/admin/products/{id}/variants`; GET/PATCH/DELETE `.../variants/{variant_id}` |
 | Variant meta | GET/PUT/PATCH `.../variants/{variant_id}/meta`; dùng product_meta, không thêm bảng variant_meta |
-| Attributes | GET/POST `/api/admin/attributes`; GET/PATCH/DELETE `/{id}`; filter global/local scope |
-| Values | GET/POST `/api/admin/attributes/{id}/values`; GET/PATCH/DELETE `.../values/{value_id}` |
+| Attributes and values | GET/POST `/api/admin/attributes`; GET/PUT/DELETE `/{id}`; `parent_id` phân biệt cha/con trong cùng bảng `product_attributes` |
 | Product assignments | GET/PUT `/api/admin/products/{id}/attributes` gồm assignment, visibility/variation flag, allowed values và defaults |
 | Variant selections | GET/PUT `.../variants/{variant_id}/attributes` gồm exact/any |
 
@@ -261,7 +260,7 @@ Checklist kết thúc mỗi miền: schema khớp, DTO rõ, quyền/ownership đ
 | Taxonomy | terms, term_assignments | Term CRUD và assignment qua chủ thể |
 | CMS/comments | posts, contents, comments, comment_metadata | Post/content aggregate, version, moderation |
 | Catalog | products, product_brands, product_variants, product_meta, product_images | Product/variant aggregate và brand CRUD |
-| Attributes | product_attributes, product_attribute_values, product_attribute_assignments, product_attribute_value_assignments, product_variant_attribute_values | Definition/value CRUD và quan hệ theo product/variant |
+| Attributes | product_attributes, product_attribute_assignments, product_attribute_value_assignments, product_variant_attribute_values | Một CRUD node cho definition/value; `product_attribute_values` chỉ compatibility trong giai đoạn chuyển đổi |
 | Đơn hàng | orders, order_items, order_addresses, order_adjustments, order_coupons, order_notes | Aggregate, snapshot và command theo trạng thái |
 | Thanh toán/giao vận/hoàn tiền | payments, shipments, refunds, refund_items | Read và command nghiệp vụ, không CRUD tự do |
 | SEO/settings | content_seo, settings | SEO aggregate; settings allow-list |

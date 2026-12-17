@@ -1,0 +1,89 @@
+# Executable media contract: only registered Rust transformers are permitted.
+version = 1
+table = "media_metadata"
+namespace = "attachment_metadata"
+on_record_error = "report_and_continue"
+
+[[fields]]
+target = "id"
+nullable = false
+default = "generated"
+source = "generated"
+transform = "auto_id"
+
+[[fields]]
+target = "media_file_id"
+nullable = false
+default = "required_mapping"
+source = "mapping.attachments"
+transform = "media_reference"
+
+[[fields]]
+target = "original_name"
+nullable = true
+default = "null"
+source = "postmeta._wp_attachment_metadata.original_image"
+transform = "original_name"
+
+[[fields]]
+target = "storage_disk"
+nullable = false
+default = "mode_selected"
+source = "runtime.WP_MEDIA_MODE"
+transform = "storage_disk"
+
+[[fields]]
+target = "storage_path"
+nullable = false
+default = "defer_if_missing"
+source = "postmeta._wp_attached_file"
+transform = "safe_path"
+
+[[fields]]
+target = "file_extension"
+nullable = true
+default = "null"
+source = "postmeta._wp_attached_file"
+transform = "extension"
+
+[[fields]]
+target = "file_size"
+nullable = true
+default = "null"
+source = "postmeta._wp_attachment_metadata.filesize"
+transform = "optional_u64"
+
+[[fields]]
+target = "width"
+nullable = true
+default = "null"
+source = "postmeta._wp_attachment_metadata.width"
+transform = "optional_u32"
+
+[[fields]]
+target = "height"
+nullable = true
+default = "null"
+source = "postmeta._wp_attachment_metadata.height"
+transform = "optional_u32"
+
+[[fields]]
+target = "checksum_sha256"
+nullable = true
+default = "null"
+source = "file.bytes"
+transform = "sha256"
+
+[[fields]]
+target = "created_at"
+nullable = false
+default = "1970-01-01 00:00:01 UTC"
+source = "media_files.created_at"
+transform = "created_utc"
+
+[[fields]]
+target = "updated_at"
+nullable = false
+default = "normalized_created_at"
+source = "media_files.updated_at"
+transform = "modified_utc"

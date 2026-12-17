@@ -1,5 +1,43 @@
 //! Order command contracts use exact amounts, explicit idempotency UUIDs and parent-scoped IDs.
+use crate::modules::accounts::dto::Pagination;
 use serde::Deserialize;
+
+/// Order collection filters combine bounded pagination with an optional exact status.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct OrderFilter {
+    pub page: Option<u64>,
+    pub per_page: Option<u64>,
+    pub status: Option<String>,
+}
+impl OrderFilter {
+    /// Validate the requested status and delegate page bounds to the shared pagination contract.
+    pub fn bounds(&self) -> Result<(u64, u64, u64), crate::shared::error::AppError> {
+        if let Some(status) = &self.status {
+            if !matches!(
+                status.as_str(),
+                "draft"
+                    | "pending"
+                    | "on-hold"
+                    | "processing"
+                    | "paid"
+                    | "completed"
+                    | "cancelled"
+                    | "refunded"
+                    | "failed"
+            ) {
+                return Err(crate::shared::error::AppError::BadRequest(
+                    "Invalid order status".into(),
+                ));
+            }
+        }
+        Pagination {
+            page: self.page,
+            per_page: self.per_page,
+        }
+        .bounds()
+    }
+}
 
 /// Create a draft from server-priced variants; customer and guest identities are explicit.
 #[derive(Deserialize)]

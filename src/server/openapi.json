@@ -434,6 +434,14 @@
           "name": {
             "type": "string"
           },
+          "slug": {
+            "type": "string",
+            "nullable": true
+          },
+          "description": {
+            "type": "string",
+            "nullable": true
+          },
           "input_type": {
             "type": "string",
             "nullable": true
@@ -471,8 +479,7 @@
             "type": "string"
           },
           "description": {
-            "type": "string",
-            "nullable": true
+            "type": "string"
           },
           "sort_order": {
             "type": "integer",
@@ -487,7 +494,8 @@
         "additionalProperties": false,
         "required": [
           "name",
-          "slug"
+          "slug",
+          "description"
         ]
       },
       "attributes_Assignment": {
@@ -827,6 +835,143 @@
         "required": [
           "refresh_token"
         ]
+      },
+      "settings_Address": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "address_line",
+          "address_line_2",
+          "ward",
+          "province",
+          "country_code",
+          "postal_code"
+        ],
+        "properties": {
+          "address_line": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "address_line_2": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "ward": {
+            "type": "string",
+            "maxLength": 150
+          },
+          "province": {
+            "type": "string",
+            "maxLength": 150
+          },
+          "country_code": {
+            "type": "string",
+            "maxLength": 2
+          },
+          "postal_code": {
+            "type": "string",
+            "maxLength": 20
+          }
+        }
+      },
+      "settings_Batch": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "settings"
+        ],
+        "properties": {
+          "settings": {
+            "type": "object",
+            "maxProperties": 21,
+            "additionalProperties": false,
+            "properties": {
+              "site.name": {
+                "type": "string"
+              },
+              "site.description": {
+                "type": "string"
+              },
+              "site.url": {
+                "type": "string"
+              },
+              "site.logo_media_id": {
+                "type": "string",
+                "nullable": true
+              },
+              "site.locale": {
+                "type": "string"
+              },
+              "site.timezone": {
+                "type": "string"
+              },
+              "shop.country": {
+                "type": "string"
+              },
+              "shop.currency": {
+                "type": "string"
+              },
+              "shop.weight_unit": {
+                "type": "string"
+              },
+              "shop.dimension_unit": {
+                "type": "string"
+              },
+              "shop.phone": {
+                "type": "string"
+              },
+              "shop.email": {
+                "type": "string"
+              },
+              "shop.address": {
+                "$ref": "#/components/schemas/settings_Address"
+              },
+              "site.favicon_media_id": {
+                "type": "string",
+                "nullable": true
+              },
+              "shop.business_name": {
+                "type": "string"
+              },
+              "shop.tax_code": {
+                "type": "string"
+              },
+              "comments.enabled": {
+                "type": "boolean"
+              },
+              "shop.thousand_separator": {
+                "type": "string",
+                "enum": [
+                  ".",
+                  ",",
+                  " ",
+                  ""
+                ]
+              },
+              "shop.decimal_separator": {
+                "type": "string",
+                "enum": [
+                  ".",
+                  ","
+                ]
+              },
+              "shop.number_of_decimals": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4
+              },
+              "shop.currency_position": {
+                "type": "string",
+                "enum": [
+                  "left",
+                  "right",
+                  "left_space",
+                  "right_space"
+                ]
+              }
+            }
+          }
+        }
       }
     }
   },
@@ -984,6 +1129,23 @@
               "format": "int64",
               "minimum": 1,
               "maximum": 100
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "draft",
+                "pending",
+                "processing",
+                "paid",
+                "completed",
+                "cancelled",
+                "refunded",
+                "failed"
+              ]
             }
           }
         ]
@@ -5542,7 +5704,7 @@
         "tags": [
           "settings"
         ],
-        "summary": "list",
+        "summary": "Read reviewed effective shop settings",
         "security": [
           {
             "bearerAuth": []
@@ -5577,7 +5739,121 @@
             "description": "Conflict, stale version, relation or business rule violation"
           }
         },
-        "x-permission": "settings.manage"
+        "x-permission": "settings.manage",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "group",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "website",
+                "localization",
+                "commerce",
+                "units",
+                "contact",
+                "identity",
+                "comments"
+              ]
+            }
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "settings_batch",
+        "tags": [
+          "settings"
+        ],
+        "summary": "Atomically validate and update multiple settings; maximum 32 KiB; duplicate keys rejected",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-profiles": [
+          "blog",
+          "shop"
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated keys in a settings object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "settings": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failure; no writes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "errors": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "key": {
+                                "type": "string"
+                              },
+                              "code": {
+                                "type": "string"
+                              },
+                              "message": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "Resource not found or not visible"
+          },
+          "409": {
+            "description": "Conflict, stale version, relation or business rule violation"
+          }
+        },
+        "x-permission": "settings.manage",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/settings_Batch"
+              }
+            }
+          }
+        }
       }
     },
     "/api/admin/settings/{key}": {
@@ -5628,7 +5904,30 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "site.name",
+                "site.description",
+                "site.url",
+                "site.logo_media_id",
+                "site.locale",
+                "site.timezone",
+                "shop.country",
+                "shop.currency",
+                "shop.weight_unit",
+                "shop.dimension_unit",
+                "shop.phone",
+                "shop.email",
+                "shop.address",
+                "site.favicon_media_id",
+                "shop.business_name",
+                "shop.tax_code",
+                "comments.enabled",
+                "shop.thousand_separator",
+                "shop.decimal_separator",
+                "shop.number_of_decimals",
+                "shop.currency_position"
+              ]
             }
           }
         ]
@@ -5680,7 +5979,30 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "site.name",
+                "site.description",
+                "site.url",
+                "site.logo_media_id",
+                "site.locale",
+                "site.timezone",
+                "shop.country",
+                "shop.currency",
+                "shop.weight_unit",
+                "shop.dimension_unit",
+                "shop.phone",
+                "shop.email",
+                "shop.address",
+                "site.favicon_media_id",
+                "shop.business_name",
+                "shop.tax_code",
+                "comments.enabled",
+                "shop.thousand_separator",
+                "shop.decimal_separator",
+                "shop.number_of_decimals",
+                "shop.currency_position"
+              ]
             }
           }
         ],
@@ -11458,6 +11780,55 @@
             "description": "Conflict, stale version, relation or business rule violation"
           }
         }
+      }
+    },
+    "/api/admin/settings/schema": {
+      "get": {
+        "operationId": "settings_schema",
+        "tags": [
+          "settings"
+        ],
+        "summary": "Setting types, validation constraints, defaults and stored validity",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-profiles": [
+          "blog",
+          "shop"
+        ],
+        "responses": {
+          "200": {
+            "description": "Reviewed settings definitions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "Resource not found or not visible"
+          },
+          "409": {
+            "description": "Conflict, stale version, relation or business rule violation"
+          }
+        },
+        "x-permission": "settings.manage"
       }
     }
   }

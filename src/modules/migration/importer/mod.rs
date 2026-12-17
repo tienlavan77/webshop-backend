@@ -3,11 +3,17 @@
 
 pub mod attributes;
 pub mod cms;
+mod cms_contract;
+mod cms_pipeline;
+mod cms_source;
+mod cms_target;
 pub mod common;
 pub mod coupons;
 pub mod customers;
 pub mod inventory;
 pub mod media;
+mod media_contract;
+mod media_storage;
 mod order_money;
 mod order_source;
 pub mod orders;
@@ -15,12 +21,16 @@ pub mod payments;
 mod product_details;
 #[cfg(test)]
 mod product_details_tests;
+pub mod product_phase;
+pub mod product_relations;
 pub mod products;
 pub mod refunds;
 pub mod seo;
 pub mod shipping;
 pub mod taxonomy;
+mod terms_contract;
 mod user_source;
+mod user_target;
 pub mod users;
 pub mod variants;
 
@@ -41,6 +51,8 @@ pub enum MigrationModule {
     Media,
     Cms,
     Products,
+    ProductTerms,
+    ProductImages,
     Variants,
     Attributes,
     Inventory,
@@ -60,10 +72,12 @@ impl MigrationModule {
     pub fn parse(value: &str) -> Result<Self, String> {
         match value {
             "users" => Ok(Self::Users),
-            "taxonomy" => Ok(Self::Taxonomy),
+            "taxonomy" | "terms" => Ok(Self::Taxonomy),
             "media" => Ok(Self::Media),
-            "cms" => Ok(Self::Cms),
+            "cms" | "posts" => Ok(Self::Cms),
             "products" => Ok(Self::Products),
+            "product-terms" => Ok(Self::ProductTerms),
+            "product-images" => Ok(Self::ProductImages),
             "variants" => Ok(Self::Variants),
             "attributes" => Ok(Self::Attributes),
             "inventory" => Ok(Self::Inventory),
@@ -88,6 +102,8 @@ impl MigrationModule {
             Self::Media => "media",
             Self::Cms => "cms",
             Self::Products => "products",
+            Self::ProductTerms => "product-terms",
+            Self::ProductImages => "product-images",
             Self::Variants => "variants",
             Self::Attributes => "attributes",
             Self::Inventory => "inventory",
@@ -124,6 +140,21 @@ impl MigrationOrchestrator {
         source: &WordPressSource,
         module: MigrationModule,
     ) -> Result<MigrationReport, String> {
+        super::policy::policies()?;
+        let registry = super::registry::load()?;
+        let adapter = if module == MigrationModule::Customers {
+            "users"
+        } else if matches!(
+            module,
+            MigrationModule::Payments | MigrationModule::Shipping | MigrationModule::Refunds
+        ) {
+            "orders"
+        } else {
+            module.as_str()
+        };
+        registry
+            .validate_target(&self.target, &registry.for_modules(&[adapter]))
+            .await?;
         if matches!(
             module,
             MigrationModule::Orders
@@ -142,6 +173,12 @@ impl MigrationOrchestrator {
         }
         if module == MigrationModule::Products {
             return products::import_products(source, &self.target, false).await;
+        }
+        if module == MigrationModule::ProductTerms {
+            return product_relations::import_product_terms(source, &self.target, false).await;
+        }
+        if module == MigrationModule::ProductImages {
+            return product_relations::import_product_images(source, &self.target, false).await;
         }
         if module == MigrationModule::Attributes {
             return attributes::import_attributes(source, &self.target, false).await;
@@ -198,6 +235,12 @@ impl MigrationOrchestrator {
             MigrationModule::Media => media::import_media(source, &self.target, true).await,
             MigrationModule::Products => {
                 products::import_products(source, &self.target, true).await
+            }
+            MigrationModule::ProductTerms => {
+                product_relations::import_product_terms(source, &self.target, true).await
+            }
+            MigrationModule::ProductImages => {
+                product_relations::import_product_images(source, &self.target, true).await
             }
             MigrationModule::Taxonomy => {
                 taxonomy::import_taxonomy(source, &self.target, true).await

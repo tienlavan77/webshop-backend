@@ -1,0 +1,9 @@
+# Executable mapping safety policy, aligned with docs/mapping-wp/plan.md.
+# Embedded in each release; changing a rule requires a supported Rust implementation.
+version = 1
+duplicate_username = "error"
+duplicate_email = "allow"
+missing_mapping = "pending_prerequisite"
+changed_source = "separate_identity"
+changed_fingerprint = "error"
+dangling_target = "error"

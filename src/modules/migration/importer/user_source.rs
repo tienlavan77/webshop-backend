@@ -26,6 +26,22 @@ pub struct User {
     pub meta: BTreeMap<String, String>,
 }
 
+/// Enforce mandatory identity fields and schema bounds without trimming or rewriting source values.
+pub fn validate_identity(user: &User) -> Result<(), String> {
+    if user.username.trim().is_empty()
+        || user.username.chars().count() > 100
+        || user.email.chars().count() > 191
+        || user.password.is_empty()
+        || user.password.chars().count() > 255
+    {
+        return Err(format!(
+            "user source ID {}: invalid required identity or schema length; source values were not changed",
+            user.id
+        ));
+    }
+    Ok(())
+}
+
 /// Count every source metadata key without persisting sensitive values.
 /// Đếm từng key metadata nguồn, không lưu giá trị nhạy cảm vào audit.
 pub type Audit = BTreeMap<String, u64>;
@@ -303,6 +319,39 @@ pub fn roles(user: &User, prefix: &str) -> Result<BTreeSet<&'static str>, String
         }
     }
     Ok(roles)
+}
+
+/// Extract enabled role keys from the source capabilities array.
+pub fn role_keys(user: &User, prefix: &str) -> Result<BTreeSet<String>, String> {
+    let Some(raw) = user
+        .meta
+        .get(&format!("{prefix}capabilities"))
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(BTreeSet::new());
+    };
+    Ok(php_serialized::booleans(raw)?
+        .into_iter()
+        .filter_map(|(key, enabled)| enabled.then_some(key))
+        .collect())
+}
+
+/// Read the WordPress role registry from the prefixed options table.
+pub async fn role_definitions(
+    source: &WordPressSource,
+) -> Result<BTreeMap<String, String>, String> {
+    let table = format!("{}options", source.prefix());
+    let key = format!("{}user_roles", source.prefix());
+    let raw: Option<String> = sqlx::query_scalar(&format!(
+        "SELECT option_value FROM `{table}` WHERE option_name=? ORDER BY option_id LIMIT 1"
+    ))
+    .bind(key)
+    .fetch_optional(source.pool())
+    .await
+    .map_err(common::db_error)?;
+    raw.map(|value| php_serialized::registry(&value))
+        .transpose()
+        .map(|value| value.unwrap_or_default())
 }
 
 /// Fill only missing fields on first adoption; tracked changes must conflict.

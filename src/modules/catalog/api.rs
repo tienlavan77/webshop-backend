@@ -62,7 +62,11 @@ pub struct Brand {
 /// Exact variant projection never decodes MariaDB DECIMAL as a binary float.
 const VARIANT: &str = "JSON_OBJECT('id',CAST(id AS CHAR),'product_id',CAST(product_id AS CHAR),'sku',sku,'variant_name',variant_name,'price',CAST(price AS CHAR),'regular_price',CAST(regular_price AS CHAR),'sale_price',CAST(sale_price AS CHAR),'sale_starts_at',DATE_FORMAT(sale_starts_at,'%Y-%m-%dT%H:%i:%s.%fZ'),'sale_ends_at',DATE_FORMAT(sale_ends_at,'%Y-%m-%dT%H:%i:%s.%fZ'),'currency',currency,'cost_price',CAST(cost_price AS CHAR),'status',status,'is_default',is_default=1,'effective_price',CAST(IF(sale_price IS NOT NULL AND (sale_starts_at IS NULL OR sale_starts_at<=UTC_TIMESTAMP(3)) AND (sale_ends_at IS NULL OR sale_ends_at>=UTC_TIMESTAMP(3)),sale_price,COALESCE(regular_price,price)) AS CHAR))";
 /// Product projection uses current schema fields and no overlapping description writer.
-const PRODUCT: &str = "JSON_OBJECT('id',CAST(id AS CHAR),'product_code',product_code,'name',name,'slug',slug,'product_type',product_type,'brand_id',CAST(brand_id AS CHAR),'status',status,'visibility',visibility,'is_featured',is_featured=1,'deleted',deleted_at IS NOT NULL)";
+/// Product projection includes the catalog-facing SKU and current price from its
+/// representative variant.  Products do not store price/SKU themselves: the
+/// default variant is preferred, with the first variant as a deterministic
+/// fallback for imported or legacy rows that have no default marker.
+const PRODUCT: &str = "JSON_OBJECT('id',CAST(id AS CHAR),'product_code',product_code,'name',name,'slug',slug,'product_type',product_type,'brand_id',CAST(brand_id AS CHAR),'status',status,'visibility',visibility,'is_featured',is_featured=1,'deleted',deleted_at IS NOT NULL,'sku',(SELECT v.sku FROM product_variants v WHERE v.product_id=products.id ORDER BY v.is_default DESC,v.id LIMIT 1),'price',(SELECT CAST(IF(v.sale_price IS NOT NULL AND (v.sale_starts_at IS NULL OR v.sale_starts_at<=UTC_TIMESTAMP(3)) AND (v.sale_ends_at IS NULL OR v.sale_ends_at>=UTC_TIMESTAMP(3)),v.sale_price,COALESCE(v.regular_price,v.price)) AS CHAR) FROM product_variants v WHERE v.product_id=products.id ORDER BY v.is_default DESC,v.id LIMIT 1),'currency',(SELECT v.currency FROM product_variants v WHERE v.product_id=products.id ORDER BY v.is_default DESC,v.id LIMIT 1))";
 /// Product meta fields editable without replacing attribute or taxonomy assignment tables.
 const META: &[&str] = &[
     "tax_status",

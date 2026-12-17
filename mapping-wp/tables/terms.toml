@@ -1,0 +1,95 @@
+# Embedded terms contract; only compiled source/transform bindings may execute.
+version = 1
+table = "terms"
+namespace = "term_taxonomy"
+on_record_error = "report_and_continue"
+
+[taxonomies]
+category = "category"
+post_tag = "tag"
+product_cat = "product_category"
+product_tag = "product_tag"
+
+[[fields]]
+target = "id"
+source = "generated"
+transform = "auto_id"
+nullable = false
+default = "generated"
+
+[[fields]]
+target = "term_type"
+source = "term_taxonomy.taxonomy"
+transform = "taxonomy"
+nullable = false
+default = "exclude_unsupported"
+
+[[fields]]
+target = "name"
+source = "terms.name"
+transform = "name"
+nullable = false
+default = "WordPress term <taxonomy_id>"
+
+[[fields]]
+target = "slug"
+source = "terms.slug"
+transform = "slug"
+nullable = false
+default = "wp-term-<taxonomy_id>"
+
+[[fields]]
+target = "parent_id"
+source = "term_taxonomy.parent"
+transform = "parent_reference"
+nullable = true
+default = "null"
+
+[[fields]]
+target = "featured_image_id"
+source = "termmeta.thumbnail_id"
+transform = "media_reference"
+nullable = true
+default = "null"
+
+[[fields]]
+target = "status"
+source = "generated"
+transform = "active"
+nullable = false
+default = "active"
+
+[[fields]]
+target = "source_system"
+source = "runtime.source_identity"
+transform = "identity"
+nullable = false
+default = "required"
+
+[[fields]]
+target = "source_id"
+source = "term_taxonomy.term_id"
+transform = "source_id"
+nullable = true
+default = "required"
+
+[[fields]]
+target = "source_taxonomy"
+source = "term_taxonomy.taxonomy"
+transform = "source_taxonomy"
+nullable = true
+default = "required"
+
+[[fields]]
+target = "created_at"
+source = "generated"
+transform = "timestamp"
+nullable = false
+default = "database_default"
+
+[[fields]]
+target = "updated_at"
+source = "generated"
+transform = "timestamp"
+nullable = false
+default = "preserve_existing"

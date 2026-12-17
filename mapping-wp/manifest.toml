@@ -1,0 +1,392 @@
+# Embedded WordPress mapping registry: table/column inventory and adapter boundaries.
+# Field-level transformation contracts remain to be migrated from the registered Rust adapters.
+version = 1
+schema_version = 20261215004200
+field_engine_complete = false
+
+[[tables]]
+name = "comment_metadata"
+mode = "unsupported"
+modules = []
+sources = ["commentmeta"]
+identity_namespace = ""
+columns = ["comment_id", "created_at", "id", "meta_key", "meta_value", "updated_at", "value_type"]
+rule = "Whitelist comment metadata after the comment adapter is available."
+
+[[tables]]
+name = "comments"
+mode = "unsupported"
+modules = []
+sources = ["comments"]
+identity_namespace = ""
+columns = ["author_email", "author_id", "author_ip", "author_name", "author_url", "comment_type", "content", "created_at", "entity_type", "id", "parent_id", "relation_id", "source_id", "source_system", "status", "updated_at", "user_agent"]
+rule = "General comments/reviews adapter not enabled; order notes are handled separately."
+
+[[tables]]
+name = "content_seo"
+mode = "import"
+modules = ["seo"]
+sources = ["postmeta", "termmeta", "options"]
+identity_namespace = ""
+columns = ["advanced_robots", "canonical_url", "created_at", "entity_type", "focus_keywords", "id", "language_code", "meta_description", "meta_title", "og_description", "og_image_id", "og_image_url", "og_title", "relation_id", "robots", "schema_data", "source_entity_id", "source_metadata", "source_system", "twitter_card", "twitter_description", "twitter_image_id", "twitter_image_url", "twitter_title", "updated_at"]
+rule = "Resolve post/product/term; plugin metadata with explicitly supported transforms."
+
+[[tables]]
+name = "contents"
+mode = "import"
+modules = ["cms", "products"]
+sources = ["posts"]
+identity_namespace = ""
+columns = ["body", "body_format", "change_note", "content_hash", "created_at", "created_by", "current_marker", "entity_type", "excerpt", "id", "is_current", "language_code", "reading_time_seconds", "relation_id", "updated_at", "version", "word_count"]
+rule = "Embedded tables/contents.toml covers all fields; CMS preserves NULL/body/excerpt and current version; no revisions or overwrite on rerun; shared with products adapter."
+
+[[tables]]
+name = "media_files"
+mode = "import"
+modules = ["media"]
+sources = ["posts", "postmeta"]
+identity_namespace = "attachments"
+columns = ["alt", "created_at", "deleted_at", "file_name", "id", "mime_type", "source_id", "source_system", "source_url", "status", "title", "updated_at", "uploaded_by"]
+rule = "Embedded tables/media_files.toml drives source projection and verified compiled transforms; per-attachment transactions report errors and continue. Identity is separate from filename/URL; users resolve from source mapping."
+
+[[tables]]
+name = "media_metadata"
+mode = "import"
+modules = ["media"]
+sources = ["postmeta"]
+identity_namespace = "attachment_metadata"
+columns = ["checksum_sha256", "created_at", "file_extension", "file_size", "height", "id", "media_file_id", "original_name", "storage_disk", "storage_path", "updated_at", "width"]
+rule = "Embedded tables/media_metadata.toml covers all columns. Database mode keeps unknown checksum NULL; copy/http publish verified immutable local images under UPLOADS_DIR/media. Per-record errors defer without rolling back other attachments."
+
+[[tables]]
+name = "migration_checkpoints"
+mode = "generated"
+modules = []
+sources = []
+identity_namespace = ""
+columns = ["committed_at", "cursor_value", "id", "module", "processed_count", "run_id"]
+rule = "Migration infrastructure; never imported from WP. Audit persistence coverage is partial; preflight must remain zero writes."
+
+[[tables]]
+name = "migration_entity_maps"
+mode = "generated"
+modules = []
+sources = []
+identity_namespace = ""
+columns = ["created_at", "id", "run_id", "source_entity_id", "source_entity_type", "source_fingerprint", "source_system", "target_entity_id", "target_entity_type", "updated_at"]
+rule = "Migration infrastructure; never imported from WP. Audit persistence coverage is partial; preflight must remain zero writes."
+
+[[tables]]
+name = "migration_error_logs"
+mode = "generated"
+modules = []
+sources = []
+identity_namespace = ""
+columns = ["created_at", "error_code", "id", "message", "module", "retryable", "run_id", "source_entity_id"]
+rule = "Migration infrastructure; never imported from WP. Audit persistence coverage is partial; preflight must remain zero writes."
+
+[[tables]]
+name = "migration_meta_audits"
+mode = "generated"
+modules = []
+sources = []
+identity_namespace = ""
+columns = ["created_at", "disposition", "id", "meta_key", "reason", "source_count", "source_system", "source_table", "target_table", "transform_rule", "updated_at"]
+rule = "Migration infrastructure; never imported from WP. Audit persistence coverage is partial; preflight must remain zero writes."
+
+[[tables]]
+name = "migration_runs"
+mode = "generated"
+modules = []
+sources = []
+identity_namespace = ""
+columns = ["checked_count", "dry_run", "error_count", "existing_count", "finished_at", "id", "inserted_count", "module", "source_id", "started_at", "status"]
+rule = "Migration infrastructure; never imported from WP. Audit persistence coverage is partial; preflight must remain zero writes."
+
+[[tables]]
+name = "migration_sources"
+mode = "generated"
+modules = []
+sources = []
+identity_namespace = ""
+columns = ["created_at", "database_name", "id", "source_identity", "source_system", "table_prefix"]
+rule = "Migration infrastructure; never imported from WP. Audit persistence coverage is partial; preflight must remain zero writes."
+
+[[tables]]
+name = "order_addresses"
+mode = "import"
+modules = ["orders"]
+sources = ["postmeta"]
+identity_namespace = ""
+columns = ["address_line", "address_line_2", "address_type", "city", "company_name", "country_code", "district", "email", "first_name", "id", "last_name", "order_id", "phone", "postal_code", "province", "recipient_name", "ward"]
+rule = "Historical billing/shipping snapshot; no invented missing address values."
+
+[[tables]]
+name = "order_adjustments"
+mode = "import"
+modules = ["orders"]
+sources = ["woocommerce_order_items", "woocommerce_order_itemmeta"]
+identity_namespace = ""
+columns = ["adjustment_type", "amount", "id", "name", "order_id", "tax_amount", "tax_breakdown"]
+rule = "Historical fee/adjustment snapshots; exact decimal money."
+
+[[tables]]
+name = "order_coupons"
+mode = "import"
+modules = ["orders"]
+sources = ["woocommerce_order_items", "woocommerce_order_itemmeta"]
+identity_namespace = ""
+columns = ["coupon_code", "discount_amount", "discount_tax_amount", "id", "order_id"]
+rule = "Historical coupon usage only; does not create coupon definitions."
+
+[[tables]]
+name = "order_items"
+mode = "import"
+modules = ["orders"]
+sources = ["woocommerce_order_items", "woocommerce_order_itemmeta"]
+identity_namespace = "order_items"
+columns = ["discount_amount", "extra_data", "id", "line_total", "order_id", "product_id", "product_name", "product_variant_id", "quantity", "selected_attributes", "sku", "sort_order", "subtotal_amount", "subtotal_tax_amount", "tax_amount", "tax_breakdown", "unit_price"]
+rule = "Preserve historical line snapshots and resolve nullable catalog links."
+
+[[tables]]
+name = "order_notes"
+mode = "import"
+modules = ["orders"]
+sources = ["comments", "commentmeta"]
+identity_namespace = ""
+columns = ["author_id", "author_name", "content", "created_at", "id", "is_customer_visible", "order_id"]
+rule = "Preserve order notes and customer visibility; resolve author when present."
+
+[[tables]]
+name = "orders"
+mode = "import"
+modules = ["orders"]
+sources = ["posts", "postmeta", "users"]
+identity_namespace = "orders"
+columns = ["completed_at", "created_at", "currency_code", "customer_email", "customer_note", "discount_amount", "fee_amount", "id", "order_number", "order_status", "paid_at", "payment_status", "placed_at", "prices_include_tax", "refunded_amount", "shipping_amount", "subtotal_amount", "tax_amount", "total_amount", "updated_at", "user_id"]
+rule = "Legacy order aggregate; validate all orders; missing mapped prerequisites block; deleted references may be nullable with audit."
+
+[[tables]]
+name = "payments"
+mode = "import"
+modules = ["orders"]
+sources = ["postmeta"]
+identity_namespace = ""
+columns = ["amount", "created_at", "currency_code", "id", "method_code", "method_title", "order_id", "paid_at", "status", "transaction_id"]
+rule = "Record historical payments; never invoke a payment gateway."
+
+[[tables]]
+name = "permissions"
+mode = "seed"
+modules = []
+sources = []
+identity_namespace = ""
+columns = ["created_at", "description", "id", "name", "permission_key", "updated_at"]
+rule = "Webshop permission registry owns these records."
+
+[[tables]]
+name = "posts"
+mode = "import"
+modules = ["cms"]
+sources = ["posts", "postmeta"]
+identity_namespace = "posts"
+columns = ["author_id", "content_type", "created_at", "deleted_at", "featured_image_id", "id", "parent_id", "published_at", "slug", "source_id", "source_system", "status", "title", "updated_at", "visibility"]
+rule = "Embedded tables/posts.toml; per-entity posts+contents+mapping transactions; post/page and explicitly declared landing types; deterministic defaults/copies; separate author/parent/image backfills; password-protected cores deferred."
+
+[[tables]]
+name = "product_attribute_assignments"
+mode = "import"
+modules = ["attributes"]
+sources = ["postmeta"]
+identity_namespace = ""
+columns = ["attribute_id", "created_at", "id", "is_variation", "is_visible", "product_id", "sort_order", "updated_at"]
+rule = "Product-to-attribute relationship with visibility and variation flags."
+
+[[tables]]
+name = "product_attribute_value_assignments"
+mode = "import"
+modules = ["attributes"]
+sources = ["postmeta", "term_relationships"]
+identity_namespace = ""
+columns = ["attribute_value_id", "created_at", "default_marker", "is_default", "product_attribute_assignment_id", "sort_order"]
+rule = "Allowed values and at most one declared default per product attribute."
+
+[[tables]]
+name = "product_attributes"
+mode = "import"
+modules = ["attributes"]
+sources = ["woocommerce_attribute_taxonomies", "posts", "postmeta"]
+identity_namespace = ""
+columns = ["created_at", "description", "id", "input_type", "is_public", "is_variation", "name", "parent_id", "scope_product_id", "slug", "sort_order", "status", "updated_at"]
+rule = "Global attribute definitions and product-scoped local attributes."
+
+[[tables]]
+name = "product_brands"
+mode = "unsupported"
+modules = []
+sources = ["terms", "term_taxonomy"]
+identity_namespace = ""
+columns = ["created_at", "description", "id", "name", "slug", "status", "updated_at"]
+rule = "No batch brand adapter yet; never infer a brand from category."
+
+[[tables]]
+name = "product_images"
+mode = "import"
+modules = ["products"]
+sources = ["postmeta"]
+identity_namespace = ""
+columns = ["created_at", "id", "media_file_id", "product_id", "product_variant_id", "sort_order"]
+rule = "Resolve gallery IDs through media mappings; source ID is never a target ID."
+
+[[tables]]
+name = "product_meta"
+mode = "import"
+modules = ["products"]
+sources = ["postmeta", "term_relationships", "options"]
+identity_namespace = ""
+columns = ["category_ids", "created_at", "crosssell_product_ids", "dimension_unit", "extra_data", "feature_image_id", "height", "id", "image_library", "legacy_average_rating", "legacy_review_count", "length", "product_id", "product_variant_id", "source_entity_id", "source_entity_type", "source_system", "tag_ids", "tax_class", "tax_status", "updated_at", "upsell_product_ids", "weight", "weight_unit", "width"]
+rule = "One row per product or variant; parent adapter exists; variant override adapter pending."
+
+[[tables]]
+name = "product_variant_attribute_values"
+mode = "import"
+modules = ["attributes"]
+sources = ["postmeta"]
+identity_namespace = ""
+columns = ["attribute_id", "attribute_value_id", "created_at", "product_variant_id", "selection_mode"]
+rule = "Exact or any selection; exact value must belong to declared parent attribute."
+
+[[tables]]
+name = "product_variants"
+mode = "import"
+modules = ["products", "variants"]
+sources = ["posts", "postmeta"]
+identity_namespace = "product_variations"
+columns = ["cost_price", "created_at", "currency", "id", "is_default", "price", "product_id", "regular_price", "sale_ends_at", "sale_price", "sale_starts_at", "sku", "status", "updated_at", "variant_name"]
+rule = "Resolve parent products; distinct default variant identity; price coverage is still partial."
+
+[[tables]]
+name = "products"
+mode = "import"
+modules = ["products"]
+sources = ["posts", "postmeta", "wc_product_meta_lookup", "options"]
+identity_namespace = "products"
+columns = ["brand_id", "created_at", "deleted_at", "description", "id", "is_featured", "name", "product_code", "product_type", "published_at", "slug", "status", "updated_at", "visibility"]
+rule = "Stable empty-label/default fallback; unmapped code/slug/default-SKU collisions use a WP-ID namespaced copy with warning. Stop only when the copy is invalid or still collides; see mapping-wp/tables/products-collisions.md. Full type/money/field audit pending."
+
+[[tables]]
+name = "refresh_tokens"
+mode = "runtime"
+modules = []
+sources = []
+identity_namespace = ""
+columns = ["created_at", "expires_at", "id", "revoked_at", "token_family_id", "token_hash", "user_id"]
+rule = "Do not import WordPress tokens, cookies or sessions."
+
+[[tables]]
+name = "refund_items"
+mode = "import"
+modules = ["orders"]
+sources = ["woocommerce_order_items", "woocommerce_order_itemmeta"]
+identity_namespace = ""
+columns = ["adjustment_id", "amount", "id", "item_name", "item_type", "order_item_id", "quantity", "refund_id", "shipment_id", "tax_amount", "tax_breakdown"]
+rule = "Refund allocations point to mapped historical order components."
+
+[[tables]]
+name = "refunds"
+mode = "import"
+modules = ["orders"]
+sources = ["posts", "postmeta"]
+identity_namespace = "refunds"
+columns = ["amount", "created_at", "created_by", "currency_code", "id", "order_id", "payment_id", "reason", "status", "transaction_id"]
+rule = "Refunds remain linked to their mapped order; never invoke a gateway."
+
+[[tables]]
+name = "role_permissions"
+mode = "seed"
+modules = []
+sources = []
+identity_namespace = ""
+columns = ["created_at", "permission_id", "role_id"]
+rule = "Webshop RBAC policy owns these assignments."
+
+[[tables]]
+name = "roles"
+mode = "seed"
+modules = ["users"]
+sources = ["options"]
+identity_namespace = "wp_roles"
+columns = ["created_at", "description", "id", "name", "role_key", "updated_at"]
+rule = "Planned contract docs/mapping-wp/users-and-meta.md section 6.5: import all WP role definitions from prefix_user_roles, preserve native seeds; namespace collisions deterministically; missing verified role definitions get name=key and no permissions. String-key role mapping and importer NOT IMPLEMENTED; current runtime only reads seeded roles."
+
+[[tables]]
+name = "settings"
+mode = "unsupported"
+modules = []
+sources = ["options"]
+identity_namespace = ""
+columns = ["created_at", "data", "id", "key", "updated_at"]
+rule = "Settings importer pending; allowlist public site options; never import secrets/runtime markers."
+
+[[tables]]
+name = "shipments"
+mode = "import"
+modules = ["orders"]
+sources = ["woocommerce_order_items", "woocommerce_order_itemmeta"]
+identity_namespace = ""
+columns = ["carrier", "delivered_at", "id", "method_code", "method_instance_id", "method_title", "order_id", "shipped_at", "shipping_amount", "status", "tax_amount", "tax_breakdown", "tracking_number"]
+rule = "Preserve historical shipping records; do not invent fulfillment/tracking."
+
+[[tables]]
+name = "term_assignments"
+mode = "import"
+modules = ["cms", "products"]
+sources = ["term_relationships", "term_taxonomy"]
+identity_namespace = ""
+columns = ["created_at", "entity_id", "entity_type", "id", "sort_order", "source_object_id", "source_system", "source_taxonomy_id", "term_id"]
+rule = "CMS uses embedded tables/term_assignments.toml; source-verified category/tag links in isolated transactions with sort/provenance comparison; products adapter remains separate."
+
+[[tables]]
+name = "terms"
+mode = "import"
+modules = ["taxonomy"]
+sources = ["terms", "term_taxonomy", "termmeta", "posts"]
+identity_namespace = "term_taxonomy"
+columns = ["created_at", "featured_image_id", "id", "name", "parent_id", "slug", "source_id", "source_system", "source_taxonomy", "status", "term_type", "updated_at"]
+rule = "Embedded tables/terms.toml covers every column; canonical term_taxonomy identity, isolated core and relation transactions, deterministic slug copies, source-first parent/image verification; never writes term_assignments. pa_* belongs to attributes."
+
+[[tables]]
+name = "user_addresses"
+mode = "import"
+modules = ["users"]
+sources = ["usermeta"]
+identity_namespace = ""
+columns = ["address_line", "address_line_2", "address_type", "city", "company_name", "country_code", "created_at", "district", "email", "fax", "first_name", "id", "is_default", "last_name", "phone", "postal_code", "province", "recipient_name", "updated_at", "user_id", "ward"]
+rule = "Current billing/shipping adapter uses user_address_billing_v1/user_address_shipping_v1. Planned contract section 6.4: missing optional fields NULL, no invented country, no empty addresses, owner/type verified, ambiguous legacy rows deferred per user; record isolation NOT IMPLEMENTED."
+
+[[tables]]
+name = "user_profiles"
+mode = "import"
+modules = ["users"]
+sources = ["users", "usermeta"]
+identity_namespace = "user_profile_v2"
+columns = ["avatar_media_id", "bio", "company_industry", "company_name", "created_at", "customer_code", "date_of_birth", "first_name", "full_name", "gender", "last_name", "locale", "nickname", "phone", "salutation", "tax_number", "timezone", "updated_at", "user_id", "user_nicename", "website"]
+rule = "Current adapter has explicit profile fields and ownership checks. Planned contract section 6.3: first/last billing fallback, full_name fallback to username, optional invalid fields NULL with warning, unverified source keys NULL; per-user transaction isolation NOT IMPLEMENTED."
+
+[[tables]]
+name = "user_roles"
+mode = "import"
+modules = ["users"]
+sources = ["usermeta"]
+identity_namespace = ""
+columns = ["created_at", "role_id", "user_id"]
+rule = "Planned contract section 6.6: resolve users and wp_roles; retain all true role memberships; no blanket customer/admin grant; ambiguous direct capabilities only warn, no API permissions. NOT IMPLEMENTED: current importer still grants customer to every user and admin for administrator."
+
+[[tables]]
+name = "users"
+mode = "import"
+modules = ["users"]
+sources = ["users", "usermeta"]
+identity_namespace = "users"
+columns = ["account_status", "created_at", "duplicate", "email", "id", "is_active", "password_hash", "updated_at", "username", "wp_user_id"]
+rule = "Planned contract section 6.2: retain WP ID in wp_user_id; username collisions create deterministic namespaced copy, duplicate points to original target user; repeated email allowed; missing values use declared defaults, missing password blocks login. COPY/DEFAULT/PROVENANCE WRITES NOT IMPLEMENTED in current users importer; immutable mappings prevent rerun duplication."

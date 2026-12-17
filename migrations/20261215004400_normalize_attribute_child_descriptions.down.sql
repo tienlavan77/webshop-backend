@@ -1,0 +1,1 @@
+-- Child descriptions remain nullable in the compatibility schema; no data is removed.

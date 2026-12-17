@@ -1,0 +1,123 @@
+# Release-bound CMS field mapping; only compiled transformers are accepted.
+version = 1
+table = "contents"
+on_record_error = "report_and_continue"
+
+[[fields]]
+target = "id"
+source = "generated"
+transform = "auto_id"
+nullable = false
+default = "generated"
+
+[[fields]]
+target = "entity_type"
+source = "generated"
+transform = "post"
+nullable = false
+default = "post"
+
+[[fields]]
+target = "relation_id"
+source = "mapping.posts"
+transform = "post_reference"
+nullable = false
+default = "required"
+
+[[fields]]
+target = "language_code"
+source = "runtime.WP_CMS_LANGUAGE"
+transform = "language"
+nullable = false
+default = "vi"
+
+[[fields]]
+target = "excerpt"
+source = "posts.post_excerpt"
+transform = "nullable_text"
+nullable = true
+default = "null"
+
+[[fields]]
+target = "body"
+source = "posts.post_content"
+transform = "nullable_text"
+nullable = true
+default = "null"
+
+[[fields]]
+target = "body_format"
+source = "generated"
+transform = "html"
+nullable = false
+default = "html"
+
+[[fields]]
+target = "content_hash"
+source = "derived.excerpt_body"
+transform = "hash"
+nullable = true
+default = "computed"
+
+[[fields]]
+target = "word_count"
+source = "derived.body"
+transform = "words"
+nullable = true
+default = "0"
+
+[[fields]]
+target = "reading_time_seconds"
+source = "derived.word_count"
+transform = "reading_time"
+nullable = true
+default = "0"
+
+[[fields]]
+target = "created_at"
+source = "posts.post_date_gmt"
+transform = "created_at"
+nullable = false
+default = "2000-01-01 00:00:00"
+
+[[fields]]
+target = "updated_at"
+source = "posts.post_modified_gmt"
+transform = "updated_at"
+nullable = false
+default = "created_at"
+
+[[fields]]
+target = "version"
+source = "generated"
+transform = "version"
+nullable = false
+default = "1"
+
+[[fields]]
+target = "is_current"
+source = "generated"
+transform = "is_current"
+nullable = false
+default = "true"
+
+[[fields]]
+target = "current_marker"
+source = "generated"
+transform = "generated_column"
+nullable = true
+default = "database_generated"
+
+[[fields]]
+target = "created_by"
+source = "mapping.users"
+transform = "user_reference"
+nullable = true
+default = "null"
+
+[[fields]]
+target = "change_note"
+source = "generated"
+transform = "nullable_text"
+nullable = true
+default = "null"

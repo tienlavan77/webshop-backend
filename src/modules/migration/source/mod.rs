@@ -3,7 +3,31 @@
 
 use std::time::Duration;
 
+use serde::Serialize;
 use sqlx::{MySqlPool, Row, mysql::MySqlPoolOptions};
+
+/// Credential-free source location explaining why separate databases have separate mappings.
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceLocation {
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    pub prefix: String,
+}
+
+impl SourceLocation {
+    /// Preserve the original source hash exactly; never merge database copies implicitly.
+    pub fn identity(&self) -> String {
+        use sha2::Digest;
+        format!(
+            "{:x}",
+            sha2::Sha256::digest(format!(
+                "{}:{}:{}:{}",
+                self.host, self.port, self.database, self.prefix
+            ))
+        )
+    }
+}
 
 /// Connection parameters for a WordPress source database.
 /// Tham số kết nối database nguồn WordPress.
@@ -24,6 +48,9 @@ pub struct WordPressSource {
     pool: MySqlPool,
     prefix: String,
     identity: String,
+    location: SourceLocation,
+    runtime: std::collections::BTreeMap<String, String>,
+    runtime_directory: std::path::PathBuf,
 }
 
 /// Detected source storage capabilities from the live WordPress schema.
@@ -41,16 +68,13 @@ impl WordPressSource {
     /// Kết nối WordPress với một connection có giới hạn.
     pub async fn connect(config: WordPressSourceConfig) -> Result<Self, sqlx::Error> {
         validate_prefix(&config.prefix)?;
-        let identity = {
-            use sha2::Digest;
-            format!(
-                "{:x}",
-                sha2::Sha256::digest(format!(
-                    "{}:{}:{}:{}",
-                    config.host, config.port, config.database, config.prefix
-                ))
-            )
+        let location = SourceLocation {
+            host: config.host.clone(),
+            port: config.port,
+            database: config.database.clone(),
+            prefix: config.prefix.clone(),
         };
+        let identity = location.identity();
         let options = sqlx::mysql::MySqlConnectOptions::new()
             .host(&config.host)
             .port(config.port)
@@ -78,6 +102,9 @@ impl WordPressSource {
             pool,
             prefix: config.prefix,
             identity,
+            location,
+            runtime: Default::default(),
+            runtime_directory: std::env::current_dir().unwrap_or_default(),
         })
     }
 
@@ -85,6 +112,31 @@ impl WordPressSource {
     /// Trả về định danh nguồn gắn database và prefix, không chứa credential.
     pub fn identity(&self) -> &str {
         &self.identity
+    }
+
+    /// Bind storage options to the selected dotenv without exporting another site's secrets.
+    pub fn set_runtime(
+        &mut self,
+        values: std::collections::BTreeMap<String, String>,
+        directory: std::path::PathBuf,
+    ) {
+        self.runtime = values;
+        self.runtime_directory = directory;
+    }
+
+    /// Return isolated runtime options and their explicit relative-path base.
+    pub fn runtime(
+        &self,
+    ) -> (
+        &std::collections::BTreeMap<String, String>,
+        &std::path::Path,
+    ) {
+        (&self.runtime, &self.runtime_directory)
+    }
+
+    /// Expose only connection coordinates, excluding database users and passwords.
+    pub fn location(&self) -> &SourceLocation {
+        &self.location
     }
 
     /// Return the source pool for extractors.
@@ -162,4 +214,31 @@ fn validate_prefix(prefix: &str) -> Result<(), sqlx::Error> {
         return Err(sqlx::Error::Protocol("invalid WordPress prefix".into()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Changing the database or prefix starts a separate source without rewriting old mappings.
+    #[test]
+    fn source_identity_is_location_scoped_and_backward_compatible() {
+        use sha2::Digest;
+        let mut source = SourceLocation {
+            host: "127.0.0.1".into(),
+            port: 3306,
+            database: "original".into(),
+            prefix: "wp_".into(),
+        };
+        let old = source.identity();
+        assert_eq!(
+            old,
+            format!("{:x}", sha2::Sha256::digest("127.0.0.1:3306:original:wp_"))
+        );
+        source.database = "in_test".into();
+        assert_ne!(source.identity(), old);
+        let copied = source.identity();
+        source.prefix = "shop_".into();
+        assert_ne!(source.identity(), copied);
+    }
 }
