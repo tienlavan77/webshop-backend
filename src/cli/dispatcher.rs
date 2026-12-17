@@ -7,6 +7,18 @@ use crate::cli::command::CliCommand;
 /// Phân phối command CLI tới handler tương ứng.
 pub async fn dispatch(command: CliCommand) {
     match command {
+        CliCommand::Settings(args) => {
+            if let Err(error) = crate::cli::commands::settings::execute(args).await {
+                eprintln!("Settings failed: {error:?}");
+                std::process::exit(1);
+            }
+        }
+        CliCommand::Coupons(args) => {
+            if let Err(error) = crate::cli::commands::coupons::execute(args).await {
+                eprintln!("Coupons failed: {error:?}");
+                std::process::exit(1);
+            }
+        }
         CliCommand::Release(args) => {
             if let Err(error) = crate::cli::commands::release::execute(args).await {
                 eprintln!("Release failed: {error:?}");
@@ -29,6 +41,14 @@ pub async fn dispatch(command: CliCommand) {
             println!("Server command is not implemented yet.");
         }
 
+        CliCommand::Migrate {
+            command: Some(crate::cli::command::MigrateCommand::Mapping(args)),
+        } => {
+            if let Err(error) = crate::cli::commands::migration_mapping::execute(args).await {
+                eprintln!("Mapping inspection failed: {error}");
+                std::process::exit(1);
+            }
+        }
         CliCommand::Migrate {
             command: Some(crate::cli::command::MigrateCommand::Add(args)),
         } => {
@@ -77,6 +97,7 @@ pub async fn dispatch(command: CliCommand) {
         }
         CliCommand::Wp {
             location,
+            action,
             module,
             confirm,
             host,
@@ -85,6 +106,7 @@ pub async fn dispatch(command: CliCommand) {
             user,
             prefix,
         } => {
+            let module = module.or(action).unwrap_or_default();
             if let Err(error) = crate::cli::commands::wordpress_migration::execute(
                 location, host, port, database, user, prefix, module, confirm,
             )

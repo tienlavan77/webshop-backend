@@ -30,7 +30,7 @@ impl SiteProfile {
 /// Select commerce migrations without changing released SQL bytes.
 /// Chọn migrations commerce mà không đổi bytes SQL đã phát hành.
 pub fn is_commerce(version: i64) -> bool {
-    matches!(version, 20261215000500..=20261215001300 | 20261215001800 | 20261215002200..=20261215003100 | 20261215003400..=20261215003700)
+    matches!(version, 20261215000500..=20261215001300 | 20261215001800 | 20261215002200..=20261215003100 | 20261215003400..=20261215003700 | 20261215004500)
 }
 
 /// Construct a profile migrator sharing the single SQLx history table.

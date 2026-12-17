@@ -14,5 +14,9 @@ pub mod wordpress_migration;
 pub mod migration_config;
 
 pub mod migration_all;
+pub mod migration_mapping;
 
 pub mod release;
+
+pub mod coupons;
+pub mod settings;

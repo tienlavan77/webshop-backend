@@ -55,23 +55,39 @@ def split_sql(text, delimiter):
 def steps(sql, version):
     """Expand known CREATE/ALTER syntax and explicitly reviewed repeatable seed statements."""
     output = []
+    data_block = None
     for statement in split_sql(sql, ";"):
+        if version == 20261215004300 and statement == "START TRANSACTION":
+            data_block = [statement]
+            continue
+        if data_block is not None:
+            data_block.append(statement)
+            if statement == "COMMIT":
+                output.append((None, ";\n".join(data_block) + ";", True))
+                data_block = None
+            continue
         match = re.fullmatch(r"ALTER TABLE ([a-z_]+)\s+(.+)", statement, re.S)
         if match:
             table, operations = match.groups()
             for operation in split_sql(operations, ","):
-                if not re.match(r"(?:ADD (?:COLUMN|CONSTRAINT|UNIQUE KEY|KEY)|DROP INDEX|MODIFY(?: COLUMN)?)\s", operation):
+                if not re.match(r"(?:ADD (?:COLUMN|CONSTRAINT|UNIQUE KEY|KEY)|DROP INDEX|DROP FOREIGN KEY|MODIFY(?: COLUMN)?)\s", operation):
                     raise ValueError(f"Review unsafe ALTER: {operation}")
                 output.append((table, f"ALTER TABLE {table} {operation}", False))
         elif match := re.match(r"CREATE TABLE ([a-z_]+)\s*\(", statement):
             output.append((match[1], statement, False))
         elif statement == "SELECT 1":
             output.append((None, statement, True))
+        elif version == 20261215004400 and statement.startswith("UPDATE product_attributes"):
+            # This data normalization is reviewed and idempotent: it only fills
+            # missing child descriptions and never changes an existing value.
+            output.append((None, statement, True))
         elif version in (20261126000200, 20261212000200) and statement.startswith("INSERT INTO ") and "ON DUPLICATE KEY UPDATE" in statement:
             # These exact scripts seed roles/permissions with conflict updates that preserve business values.
             output.append((None, statement, True))
         else:
             raise ValueError(f"No reviewed replay policy for migration {version}: {statement[:60]}")
+    if data_block is not None:
+        raise ValueError("Unclosed reviewed data transaction")
     return output
 
 

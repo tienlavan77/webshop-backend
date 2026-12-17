@@ -14,6 +14,10 @@ pub struct Cli {
 /// Supported standalone CLI commands.
 #[derive(Debug, Subcommand)]
 pub enum CliCommand {
+    /// Read and configure reviewed shop settings in the selected database.
+    Settings(crate::cli::commands::settings::SettingsArgs),
+    /// Manage coupon definitions and lifecycle.
+    Coupons(crate::cli::commands::coupons::CouponArgs),
     /// Start the HTTP server.
     Server,
 
@@ -57,9 +61,12 @@ pub enum CliCommand {
     Wp {
         #[command(flatten)]
         location: crate::cli::commands::migration_config::ConfigLocation,
+        /// Run users, media, terms or post/page pipelines through positional shorthand.
+        #[arg(value_name = "ACTION", value_parser = ["users", "media", "terms", "posts", "products", "product-terms", "product-images"])]
+        action: Option<String>,
         /// Run a migration preflight for one module.
-        #[arg(long)]
-        module: String,
+        #[arg(long, conflicts_with = "action", required_unless_present = "action")]
+        module: Option<String>,
         /// Commit the selected module after all safety checks pass.
         #[arg(long)]
         confirm: bool,
@@ -80,6 +87,8 @@ pub enum CliCommand {
 /// Giữ migrate tạo schema; migrate add chỉ lưu kết nối nguồn.
 #[derive(Debug, Subcommand)]
 pub enum MigrateCommand {
+    /// Inspect release-bound WordPress mapping policies and table/column coverage.
+    Mapping(crate::cli::commands::migration_mapping::MappingArgs),
     /// Inspect WordPress tables and run supported importers in dependency order.
     All(crate::cli::commands::migration_all::AllArgs),
     Add(crate::cli::commands::migration_config::AddSourceArgs),
@@ -200,6 +209,7 @@ mod tests {
         );
     }
 
+    /// Keep bare CLI invocation available for help output.
     #[test]
     fn parse_without_command() {
         let cli = Cli::try_parse_from(["webshop"]).unwrap();
@@ -207,6 +217,7 @@ mod tests {
         assert!(cli.command.is_none());
     }
 
+    /// Parse the explicit server command.
     #[test]
     fn parse_server_command() {
         let cli = Cli::try_parse_from(["webshop", "server"]).unwrap();
@@ -214,6 +225,7 @@ mod tests {
         assert!(matches!(cli.command, Some(CliCommand::Server)));
     }
 
+    /// Preserve bare schema migration syntax alongside nested data commands.
     #[test]
     fn parse_migrate_command() {
         let cli = Cli::try_parse_from(["webshop", "migrate"]).unwrap();
@@ -224,6 +236,7 @@ mod tests {
         ));
     }
 
+    /// Parse the application status command.
     #[test]
     fn parse_status_command() {
         let cli = Cli::try_parse_from(["webshop", "status"]).unwrap();
@@ -231,6 +244,7 @@ mod tests {
         assert!(matches!(cli.command, Some(CliCommand::Status)));
     }
 
+    /// Parse the standalone version command.
     #[test]
     fn parse_version_command() {
         let cli = Cli::try_parse_from(["webshop", "version"]).unwrap();

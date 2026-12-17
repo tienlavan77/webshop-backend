@@ -12,6 +12,7 @@ mod tests;
 mod api;
 mod content_api;
 use crate::app_state::AppState;
+pub use api::decimal;
 use axum::Router;
 /// Mount schema-aligned catalog endpoints with separate public and administrative contracts.
 pub fn routes(state: AppState) -> Router<AppState> {

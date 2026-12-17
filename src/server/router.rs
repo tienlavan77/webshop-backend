@@ -47,6 +47,7 @@ pub fn create_router_for_profile(
         router = router
             .merge(catalog::routes(state.clone()))
             .merge(orders::routes(state.clone()))
+            .merge(crate::modules::platform::coupon_routes(state.clone()))
             .merge(taxonomy::shop_routes(state.clone()))
             .merge(attributes::routes(state.clone()));
     }
