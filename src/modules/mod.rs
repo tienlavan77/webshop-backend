@@ -26,6 +26,8 @@ pub mod seo;
 pub mod attributes;
 
 pub mod comments;
+pub mod content_blocks;
+pub mod design_system;
 
 pub mod orders;
 

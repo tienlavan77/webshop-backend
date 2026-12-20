@@ -18,6 +18,10 @@ pub enum CliCommand {
     Settings(crate::cli::commands::settings::SettingsArgs),
     /// Manage coupon definitions and lifecycle.
     Coupons(crate::cli::commands::coupons::CouponArgs),
+    /// Download imported media files into the selected site's uploads storage.
+    Media(crate::cli::commands::media::MediaArgs),
+    /// Inspect B4 content design-system resources.
+    Content(crate::cli::commands::content::ContentArgs),
     /// Start the HTTP server.
     Server,
 

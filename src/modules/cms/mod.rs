@@ -15,6 +15,10 @@ pub fn routes(state: AppState) -> Router<AppState> {
             get(handler::list_admin).post(handler::create),
         )
         .route(
+            "/api/admin/posts/status/counts",
+            get(handler::status_counts),
+        )
+        .route(
             "/api/admin/posts/{id}",
             get(handler::detail_admin)
                 .patch(handler::patch)
@@ -32,12 +36,24 @@ pub fn routes(state: AppState) -> Router<AppState> {
             get(handler::versions),
         )
         .route(
+            "/api/admin/posts/{id}/content/{language}/compare",
+            post(handler::compare),
+        )
+        .route(
             "/api/admin/posts/{id}/content/{language}/versions/{version}",
-            get(handler::version),
+            get(handler::version).delete(handler::delete_version),
         )
         .route(
             "/api/admin/posts/{id}/content/{language}/versions/{version}/restore",
             post(handler::restore_version),
+        )
+        .route(
+            "/api/admin/content-blocks/validate",
+            post(handler::validate_content),
+        )
+        .route(
+            "/api/admin/content-blocks/preview",
+            post(handler::preview_content),
         )
         .route_layer(middleware::from_fn_with_state(
             state,
@@ -49,4 +65,5 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/api/posts/{id}", get(handler::detail_public))
         .route("/api/pages", get(handler::pages))
         .route("/api/pages/{id}", get(handler::page))
+        .route("/api/content/blocks/registry", get(handler::registry))
 }

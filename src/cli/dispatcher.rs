@@ -19,6 +19,18 @@ pub async fn dispatch(command: CliCommand) {
                 std::process::exit(1);
             }
         }
+        CliCommand::Media(args) => {
+            if let Err(error) = crate::cli::commands::media::execute(args).await {
+                eprintln!("Media repair failed: {error:?}");
+                std::process::exit(1);
+            }
+        }
+        CliCommand::Content(args) => {
+            if let Err(error) = crate::cli::commands::content::execute(args).await {
+                eprintln!("Content command failed: {error:?}");
+                std::process::exit(1);
+            }
+        }
         CliCommand::Release(args) => {
             if let Err(error) = crate::cli::commands::release::execute(args).await {
                 eprintln!("Release failed: {error:?}");

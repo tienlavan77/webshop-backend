@@ -1,5 +1,5 @@
 //! CMS HTTP adapters share authentication and account permission checks across blog/shop.
-use super::service::{self as svc, Content, Filter, NewPost, WriteContent};
+use super::service::{self as svc, CompareContent, Content, Filter, NewPost, WriteContent};
 use crate::shared::http::Payload;
 use crate::{
     app_state::AppState,
@@ -122,6 +122,25 @@ pub async fn list_admin(
     authorize(&state, &actor, None, filter.content_type.as_deref()).await?;
     Ok(Json(svc::list(&state.db, filter, false).await?))
 }
+/// Return article/page counts grouped by status for editorial dashboards.
+pub async fn status_counts(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AuthenticatedUser>,
+    Query(filter): Query<svc::StatusCountsFilter>,
+) -> Result<Json<Value>, AppError> {
+    let kind = filter.content_type.as_deref().unwrap_or("post");
+    permission(
+        &state.db,
+        &actor,
+        if kind == "page" {
+            "cms.pages.manage"
+        } else {
+            "cms.articles.manage"
+        },
+    )
+    .await?;
+    Ok(Json(svc::status_counts(&state.db, filter).await?))
+}
 
 /// Read editable post metadata and current content.
 pub async fn detail_admin(
@@ -171,7 +190,14 @@ pub async fn content(
 ) -> Result<Json<Content>, AppError> {
     authorize(&state, &actor, Some(id), None).await?;
     Ok(Json(
-        svc::content(&state.db, "post", id, &language, None).await?,
+        svc::content(
+            &state.db,
+            svc::post_entity_for_handler(&state.db, id).await?,
+            id,
+            &language,
+            None,
+        )
+        .await?,
     ))
 }
 
@@ -184,8 +210,69 @@ pub async fn write_content(
 ) -> Result<Json<Content>, AppError> {
     authorize(&state, &actor, Some(id), None).await?;
     Ok(Json(
-        svc::write(&state.db, "post", id, &language, actor.id, value).await?,
+        svc::write(
+            &state.db,
+            svc::post_entity_for_handler(&state.db, id).await?,
+            id,
+            &language,
+            actor.id,
+            value,
+        )
+        .await?,
     ))
+}
+
+/// Validate a block document without persisting it.
+/// Kiểm tra document block mà không ghi dữ liệu.
+pub async fn validate_content(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AuthenticatedUser>,
+    Payload(document): Payload<crate::modules::content_blocks::Document>,
+) -> Result<Json<crate::modules::content_blocks::ValidationReport>, AppError> {
+    permission(&state.db, &actor, "cms.articles.manage").await?;
+    let report = crate::modules::content_blocks::validate(
+        &document,
+        crate::modules::content_blocks::ContentType::Article,
+    );
+    Ok(Json(report))
+}
+
+/// Return the shared block registry for editor and agent clients.
+/// Trả registry block dùng chung cho UI và agent.
+pub async fn registry(
+    State(_state): State<AppState>,
+) -> Result<Json<Vec<crate::modules::content_blocks::BlockSpec>>, AppError> {
+    Ok(Json(crate::modules::content_blocks::registry()))
+}
+
+/// Render a validated draft document without persisting or publishing it.
+/// Render document nháp đã kiểm tra mà không lưu hoặc publish.
+pub async fn preview_content(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AuthenticatedUser>,
+    Payload(document): Payload<crate::modules::content_blocks::Document>,
+) -> Result<Json<Value>, AppError> {
+    permission(&state.db, &actor, "cms.articles.manage").await?;
+    let report = crate::modules::content_blocks::validate(
+        &document,
+        crate::modules::content_blocks::ContentType::Article,
+    );
+    if let Some(issue) = report.errors.first() {
+        return Err(AppError::BadRequest(format!(
+            "{}: {}",
+            issue.code, issue.message
+        )));
+    }
+    let html = crate::modules::content_blocks::render(
+        &document,
+        crate::modules::content_blocks::ContentType::Article,
+    )
+    .map_err(AppError::BadRequest)?;
+    Ok(Json(serde_json::json!({
+        "document": document,
+        "html": html,
+        "warnings": report.warnings,
+    })))
 }
 
 /// List bounded immutable version metadata.
@@ -197,7 +284,34 @@ pub async fn versions(
 ) -> Result<Json<Page>, AppError> {
     authorize(&state, &actor, Some(id), None).await?;
     Ok(Json(
-        svc::versions(&state.db, "post", id, &language, page).await?,
+        svc::versions(
+            &state.db,
+            svc::post_entity_for_handler(&state.db, id).await?,
+            id,
+            &language,
+            page,
+        )
+        .await?,
+    ))
+}
+
+/// Compare two immutable article/page revisions for the editor diff view.
+pub async fn compare(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AuthenticatedUser>,
+    Path((id, language)): Path<(u64, String)>,
+    Payload(input): Payload<CompareContent>,
+) -> Result<Json<Value>, AppError> {
+    authorize(&state, &actor, Some(id), None).await?;
+    Ok(Json(
+        svc::compare(
+            &state.db,
+            svc::post_entity_for_handler(&state.db, id).await?,
+            id,
+            &language,
+            input,
+        )
+        .await?,
     ))
 }
 
@@ -209,7 +323,33 @@ pub async fn version(
 ) -> Result<Json<Content>, AppError> {
     authorize(&state, &actor, Some(id), None).await?;
     Ok(Json(
-        svc::content(&state.db, "post", id, &language, Some(version)).await?,
+        svc::content(
+            &state.db,
+            svc::post_entity_for_handler(&state.db, id).await?,
+            id,
+            &language,
+            Some(version),
+        )
+        .await?,
+    ))
+}
+
+/// Delete one unreferenced historical revision without changing current content.
+pub async fn delete_version(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AuthenticatedUser>,
+    Path((id, language, version)): Path<(u64, String, u64)>,
+) -> Result<Json<Value>, AppError> {
+    authorize(&state, &actor, Some(id), None).await?;
+    Ok(Json(
+        svc::delete_version(
+            &state.db,
+            svc::post_entity_for_handler(&state.db, id).await?,
+            id,
+            &language,
+            version,
+        )
+        .await?,
     ))
 }
 
@@ -224,7 +364,7 @@ pub async fn restore_version(
     Ok(Json(
         svc::restore_version(
             &state.db,
-            "post",
+            svc::post_entity_for_handler(&state.db, id).await?,
             id,
             &language,
             version,
@@ -242,7 +382,9 @@ pub async fn publish(
     Path(id): Path<u64>,
 ) -> Result<Json<Value>, AppError> {
     authorize(&state, &actor, Some(id), None).await?;
-    Ok(Json(svc::transition(&state.db, id, "publish").await?))
+    Ok(Json(
+        svc::transition(&state.db, id, "publish", actor.id).await?,
+    ))
 }
 
 /// Apply the explicit unpublish editorial transition.
@@ -252,7 +394,9 @@ pub async fn unpublish(
     Path(id): Path<u64>,
 ) -> Result<Json<Value>, AppError> {
     authorize(&state, &actor, Some(id), None).await?;
-    Ok(Json(svc::transition(&state.db, id, "unpublish").await?))
+    Ok(Json(
+        svc::transition(&state.db, id, "unpublish", actor.id).await?,
+    ))
 }
 
 /// Apply the explicit delete editorial transition.
@@ -262,7 +406,9 @@ pub async fn delete(
     Path(id): Path<u64>,
 ) -> Result<Json<Value>, AppError> {
     authorize(&state, &actor, Some(id), None).await?;
-    Ok(Json(svc::transition(&state.db, id, "delete").await?))
+    Ok(Json(
+        svc::transition(&state.db, id, "delete", actor.id).await?,
+    ))
 }
 
 /// Apply the explicit restore editorial transition.
@@ -272,5 +418,7 @@ pub async fn restore(
     Path(id): Path<u64>,
 ) -> Result<Json<Value>, AppError> {
     authorize(&state, &actor, Some(id), None).await?;
-    Ok(Json(svc::transition(&state.db, id, "restore").await?))
+    Ok(Json(
+        svc::transition(&state.db, id, "restore", actor.id).await?,
+    ))
 }

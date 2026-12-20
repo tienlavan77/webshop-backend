@@ -7,8 +7,8 @@ use crate::{
     app_state::AppState,
     modules::auth::middleware::{authenticate_with_app_state, require_role},
     modules::{
-        accounts, attributes, auth, catalog, cms, comments, health, media, migration_api, orders,
-        seo, settings, taxonomy,
+        accounts, attributes, auth, catalog, cms, comments, design_system, health, media,
+        migration_api, orders, seo, settings, taxonomy,
     },
     server::middleware::request_id::request_id_middleware,
 };
@@ -34,6 +34,7 @@ pub fn create_router_for_profile(
         .merge(auth::routes())
         .merge(accounts::routes(state.clone()))
         .merge(cms::routes(state.clone()))
+        .merge(design_system::routes(state.clone()))
         .merge(comments::routes(state.clone()))
         .merge(taxonomy::routes(state.clone()))
         .merge(settings::routes(state.clone()))

@@ -18,5 +18,7 @@ pub mod migration_mapping;
 
 pub mod release;
 
+pub mod content;
 pub mod coupons;
+pub mod media;
 pub mod settings;

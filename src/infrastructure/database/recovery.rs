@@ -401,6 +401,10 @@ mod tests {
                     sqlx::query("INSERT INTO user_addresses(user_id,recipient_name,phone,address_line,province) SELECT id,'Existing recipient','123','Existing address','Existing province' FROM users WHERE username='checkpoint_sentinel'")
                         .execute(&mut *connection).await.unwrap();
                 }
+                if target.version == 20261215004600 {
+                    sqlx::query("INSERT INTO contents(entity_type,relation_id,language_code,body,body_format,content_hash,version,is_current) VALUES('post',9001,'vi','Existing HTML','html',REPEAT('a',64),1,1)")
+                        .execute(&mut *connection).await.unwrap();
+                }
                 drop(connection);
                 run(&pool, &all).await.unwrap_or_else(|error| {
                     panic!("version={} cut={cut}: {error}", target.version)
@@ -434,6 +438,20 @@ mod tests {
                             .unwrap();
                     assert_eq!(full_name, "Existing profile");
                     assert_eq!(address, "Existing address");
+                }
+                if target.version == 20261215004600 {
+                    let row: (String, String, String, u64, i64, Option<String>) = sqlx::query_as(
+                        "SELECT body,body_format,content_hash,version,is_current,CAST(blocks AS CHAR) FROM contents WHERE entity_type='post' AND relation_id=9001 AND language_code='vi'",
+                    )
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    assert_eq!(row.0, "Existing HTML");
+                    assert_eq!(row.1, "html");
+                    assert_eq!(row.2, "a".repeat(64));
+                    assert_eq!(row.3, 1);
+                    assert_eq!(row.4, 1);
+                    assert!(row.5.is_none());
                 }
                 let roles: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM roles")
                     .fetch_one(&pool)

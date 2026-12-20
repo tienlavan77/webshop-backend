@@ -1,0 +1,340 @@
+{
+  "contract_version": 1,
+  "document_schema_version": 1,
+  "content_types": [
+    "article",
+    "page",
+    "landing_page",
+    "product"
+  ],
+  "legacy_content_types": {
+    "post": "article"
+  },
+  "blocks": [
+    {
+      "type": "paragraph",
+      "version": 1,
+      "category": "content",
+      "label": "Paragraph",
+      "allowed_for": [
+        "article",
+        "page",
+        "landing_page",
+        "product"
+      ],
+      "supports_children": false,
+      "defaults": {},
+      "props_schema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "permissions": [],
+      "editable_fields": [
+        "text"
+      ],
+      "required_fields": [
+        "text"
+      ]
+    },
+    {
+      "type": "heading",
+      "version": 1,
+      "category": "content",
+      "label": "Heading",
+      "allowed_for": [
+        "article",
+        "page",
+        "landing_page",
+        "product"
+      ],
+      "supports_children": false,
+      "defaults": {},
+      "props_schema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "level": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 6
+          }
+        },
+        "required": [
+          "text",
+          "level"
+        ],
+        "additionalProperties": false
+      },
+      "permissions": [],
+      "editable_fields": [
+        "text",
+        "level"
+      ],
+      "required_fields": [
+        "text",
+        "level"
+      ]
+    },
+    {
+      "type": "image",
+      "version": 1,
+      "category": "content",
+      "label": "Image",
+      "allowed_for": [
+        "article",
+        "page",
+        "landing_page",
+        "product"
+      ],
+      "supports_children": false,
+      "defaults": {},
+      "props_schema": {
+        "type": "object",
+        "properties": {
+          "media_id": {
+            "type": "string"
+          },
+          "alt": {
+            "type": "string"
+          },
+          "media_slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "media_id",
+          "alt"
+        ],
+        "additionalProperties": true
+      },
+      "permissions": [
+        "media.view"
+      ],
+      "editable_fields": [
+        "media_id",
+        "media_slug",
+        "alt"
+      ],
+      "required_fields": [
+        "media_id",
+        "alt"
+      ]
+    },
+    {
+      "type": "button",
+      "version": 1,
+      "category": "content",
+      "label": "Button",
+      "allowed_for": [
+        "article",
+        "page",
+        "landing_page",
+        "product"
+      ],
+      "supports_children": false,
+      "defaults": {},
+      "props_schema": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "href": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "href"
+        ],
+        "additionalProperties": true
+      },
+      "permissions": []
+    },
+    {
+      "type": "section",
+      "version": 1,
+      "category": "layout",
+      "label": "Section",
+      "allowed_for": [
+        "article",
+        "page",
+        "landing_page",
+        "product"
+      ],
+      "supports_children": true,
+      "defaults": {},
+      "props_schema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": true
+      },
+      "permissions": []
+    },
+    {
+      "type": "columns",
+      "version": 1,
+      "category": "layout",
+      "label": "Columns",
+      "allowed_for": [
+        "article",
+        "page",
+        "landing_page",
+        "product"
+      ],
+      "supports_children": true,
+      "defaults": {},
+      "props_schema": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "additionalProperties": true
+      },
+      "permissions": []
+    },
+    {
+      "type": "column",
+      "version": 1,
+      "category": "layout",
+      "label": "Column",
+      "allowed_for": [
+        "article",
+        "page",
+        "landing_page",
+        "product"
+      ],
+      "supports_children": true,
+      "defaults": {},
+      "props_schema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": true
+      },
+      "permissions": []
+    },
+    {
+      "type": "product_grid",
+      "version": 1,
+      "category": "business",
+      "label": "Product grid",
+      "allowed_for": [
+        "article",
+        "page",
+        "landing_page",
+        "product"
+      ],
+      "supports_children": false,
+      "defaults": {},
+      "props_schema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "mode",
+          "limit"
+        ],
+        "additionalProperties": true
+      },
+      "permissions": [
+        "products.view"
+      ]
+    },
+    {
+      "type": "post_grid",
+      "version": 1,
+      "category": "business",
+      "label": "Post grid",
+      "allowed_for": [
+        "article",
+        "page",
+        "landing_page",
+        "product"
+      ],
+      "supports_children": false,
+      "defaults": {},
+      "props_schema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "mode",
+          "limit"
+        ],
+        "additionalProperties": true
+      },
+      "permissions": [
+        "cms.articles.manage"
+      ]
+    },
+    {
+      "type": "cta",
+      "version": 1,
+      "category": "business",
+      "label": "Call to action",
+      "allowed_for": [
+        "article",
+        "page",
+        "landing_page",
+        "product"
+      ],
+      "supports_children": false,
+      "defaults": {},
+      "props_schema": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "href": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "href"
+        ],
+        "additionalProperties": true
+      },
+      "permissions": []
+    }
+  ],
+  "limits": {
+    "max_blocks": 100,
+    "max_depth": 6
+  },
+  "policies": {
+    "link": "internal_or_https",
+    "unknown_block": "preserve_warning",
+    "html": "sanitized_backend_only"
+  }
+}
